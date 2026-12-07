@@ -1,0 +1,8 @@
+{
+  "command": "./agy-composer",
+  "args": ["run"],
+  "restart_policy": "always",
+  "display_name": "Agy Composer",
+  "description": "Ultra-light Go sidecar for composer telemetry, aurora glow, and sidebar enhancements.",
+  "has_web_ui": false
+}

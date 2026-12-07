@@ -1,0 +1,12 @@
+{
+  "name": "agy-composer",
+  "displayName": "Agy Composer",
+  "version": "0.4.0",
+  "description": "Ultra-light Go sidecar (~8 MB RAM) for Antigravity Desktop: color-coded context ring, compaction count, token speed, aurora glow, side chat support, and sidebar enhancements.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Check agy-composer status and current config",
+    "Toggle agy-composer sidebar features or model limits",
+    "Inspect context usage and compaction count"
+  ]
+}

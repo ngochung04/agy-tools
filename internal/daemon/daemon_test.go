@@ -1,0 +1,344 @@
+package daemon
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"agy-composer/internal/cdp"
+)
+
+func TestPatchMainJSBundleAllThreePatches(t *testing.T) {
+	src := `function uSc(a){var {onlyShowFirstFewConvos:n}=a,J=[],W=!1,R=a.r,Q=!0,U=a.u,ba=!1;` +
+		`L=R.pinnedIds.length+R.items.length;L=Math.max(0,5-R.pinnedIds.length);P=Q?R.items.slice(0,L):R.items;` +
+		`if(U.id==="standalone")ba||(U.items.length===0&&U.emptyLabel?J.push({type:"empty-placeholder"}):` +
+		`U.items.forEach(da=>{J.push({type:"row",id:da.cascadeId,cascadeId:da.cascadeId,isIndented:!1,groupId:U.id})}));` +
+		`if(W)for(;J.length>0&&J[J.length-1].type==="spacer";)J.pop();return J}`
+
+	patched, count := PatchMainJSBundle(src, PatchOptions{
+		PinnedQuota:             true,
+		UnpinnedLimit:           6,
+		HideMissingProjects:     true,
+		StandaloneShowMore:      true,
+		InitialHiddenProjectIDs: []string{"file:///deleted/chrome-toolkit"},
+	})
+	if count != 3 {
+		t.Fatalf("expected 3 patches applied, got %d", count)
+	}
+	if !strings.Contains(patched, `L=R.pinnedIds.length+R.items.length;L=6;P=Q?`) {
+		t.Fatalf("pinned quota patch missing: %s", patched)
+	}
+	if !strings.Contains(patched, `show-more-${U.id}`) || !strings.Contains(patched, `_s.forEach(da=>`) {
+		t.Fatalf("standalone show-more patch missing: %s", patched)
+	}
+	if !strings.Contains(patched, `window.__agyFilterSidebarItems(J)`) || !strings.Contains(patched, `file:///deleted/chrome-toolkit`) {
+		t.Fatalf("sidebar filter hook missing: %s", patched)
+	}
+}
+
+type mockSession struct {
+	mu        sync.Mutex
+	open      bool
+	hostState any
+	sent      []string
+	updates   []updatePayload
+	destroyed bool
+	listeners map[string][]func(json.RawMessage)
+	onClose   []func()
+	sendHook  func(method string, params any) (json.RawMessage, error)
+}
+
+func newMockSession(hs any) *mockSession {
+	return &mockSession{
+		hostState: hs,
+		listeners: map[string][]func(json.RawMessage){},
+	}
+}
+
+func (m *mockSession) Connect(_ string) error {
+	m.mu.Lock()
+	m.open = true
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockSession) IsOpen() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.open
+}
+
+func (m *mockSession) Send(method string, params any, _ time.Duration) (json.RawMessage, error) {
+	m.mu.Lock()
+	m.sent = append(m.sent, method)
+	hook := m.sendHook
+	m.mu.Unlock()
+	if hook != nil {
+		return hook(method, params)
+	}
+	return json.RawMessage(`{}`), nil
+}
+
+func (m *mockSession) Evaluate(expr string, _ bool) (json.RawMessage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.Contains(expr, "getHostState") {
+		b, _ := json.Marshal(m.hostState)
+		return b, nil
+	}
+	if strings.Contains(expr, ".update(") {
+		start := strings.Index(expr, ".update(") + len(".update(")
+		end := strings.LastIndex(expr, ")")
+		if end > start {
+			var up updatePayload
+			if json.Unmarshal([]byte(expr[start:end]), &up) == nil {
+				m.updates = append(m.updates, up)
+			}
+		}
+		return json.RawMessage(`true`), nil
+	}
+	if strings.Contains(expr, ".destroy()") {
+		m.destroyed = true
+	}
+	return json.RawMessage(`true`), nil
+}
+
+func (m *mockSession) OnEvent(method string, handler func(json.RawMessage)) {
+	m.mu.Lock()
+	m.listeners[method] = append(m.listeners[method], handler)
+	m.mu.Unlock()
+}
+
+func (m *mockSession) OnClose(handler func()) {
+	m.mu.Lock()
+	m.onClose = append(m.onClose, handler)
+	m.mu.Unlock()
+}
+
+func (m *mockSession) Close() {
+	m.mu.Lock()
+	m.open = false
+	cbs := append([]func(){}, m.onClose...)
+	m.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+}
+
+func (m *mockSession) emit(method string, payload any) {
+	b, _ := json.Marshal(payload)
+	m.mu.Lock()
+	hs := append([]func(json.RawMessage){}, m.listeners[method]...)
+	m.mu.Unlock()
+	for _, fn := range hs {
+		fn(b)
+	}
+}
+
+func seedTranscript(t *testing.T, brainDir, convID string, tokens int) {
+	t.Helper()
+	dir := filepath.Join(brainDir, convID, ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-04T04:00:10Z","model":"gemini-4-neon-high","input_tokens":` +
+		jsonNumber(tokens) + `,"output_tokens":100}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func jsonNumber(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+func TestDaemonEventDrivenBindingAndFetchPatch(t *testing.T) {
+	root := t.TempDir()
+	brainDir := filepath.Join(root, "brain")
+	cfgDir := filepath.Join(root, "cfg")
+	convA := "11111111-1111-1111-1111-111111111111"
+	convB := "22222222-2222-2222-2222-222222222222"
+	seedTranscript(t, brainDir, convA, 120_000)
+	seedTranscript(t, brainDir, convB, 340_000)
+
+	hs := &hostState{
+		ConversationID: convA,
+		ModelLabel:     "Gemini 4 Neon High",
+		Mounted:        true,
+		SidebarIDs:     []string{convA, convB},
+	}
+
+	var sess *mockSession
+	fulfilledBody := make(chan string, 1)
+	d := New(Options{
+		ConfigDir:       cfgDir,
+		BrainDir:        brainDir,
+		SummariesDBPath: filepath.Join(root, "missing.db"),
+		PollInterval:    time.Hour,
+		SyncInterval:    time.Hour,
+		DiscoverTargets: func(_ string, _ int, _ time.Duration) ([]cdp.Target, error) {
+			return []cdp.Target{{ID: "t1", Type: "page", URL: "https://127.0.0.1:34111/c/" + convA, WebSocketDebuggerURL: "ws://127.0.0.1:9229/1"}}, nil
+		},
+		CreateSession: func(_ cdp.Target) cdp.Session {
+			sess = newMockSession(hs)
+			sess.sendHook = func(method string, params any) (json.RawMessage, error) {
+				if method == "Fetch.getResponseBody" {
+					sample := `L=Math.max(0,5-R.pinnedIds.length);`
+					b, _ := json.Marshal(map[string]any{
+						"body":          base64.StdEncoding.EncodeToString([]byte(sample)),
+						"base64Encoded": true,
+					})
+					return b, nil
+				}
+				if method == "Fetch.fulfillRequest" {
+					if m, ok := params.(map[string]any); ok {
+						if b64, ok := m["body"].(string); ok {
+							dec, _ := base64.StdEncoding.DecodeString(b64)
+							fulfilledBody <- string(dec)
+						}
+					}
+				}
+				return json.RawMessage(`{}`), nil
+			}
+			return sess
+		},
+		InjectionScript: "/* mock */",
+	})
+
+	d.Start()
+	defer d.Stop()
+
+	sess.mu.Lock()
+	if len(sess.updates) == 0 || sess.updates[len(sess.updates)-1].Telemetry.CurrentContext != 120_000 {
+		t.Fatalf("unexpected initial updates: %+v", sess.updates)
+	}
+	sess.mu.Unlock()
+
+	// Switch conversation and trigger __agyNotify event
+	sess.mu.Lock()
+	hs.ConversationID = convB
+	sess.mu.Unlock()
+	sess.emit("Runtime.bindingCalled", map[string]string{"name": "__agyNotify"})
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		sess.mu.Lock()
+		last := sess.updates[len(sess.updates)-1].Telemetry.CurrentContext
+		sess.mu.Unlock()
+		if last == 340_000 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sess.mu.Lock()
+	if sess.updates[len(sess.updates)-1].Telemetry.CurrentContext != 340_000 {
+		t.Fatalf("event-driven switch did not update to 340000: %+v", sess.updates[len(sess.updates)-1].Telemetry)
+	}
+	sess.mu.Unlock()
+
+	// Verify Fetch.requestPaused response patching
+	code := 200
+	sess.emit("Fetch.requestPaused", map[string]any{
+		"requestId":          "r1",
+		"responseStatusCode": code,
+		"responseHeaders": []map[string]string{
+			{"name": "content-type", "value": "text/javascript"},
+			{"name": "content-encoding", "value": "gzip"},
+		},
+	})
+	select {
+	case got := <-fulfilledBody:
+		if !strings.Contains(got, "L=6;") || !strings.Contains(got, "__agyMainPatched=true") {
+			t.Fatalf("expected patched L=6; + __agyMainPatched, got %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for Fetch.fulfillRequest")
+	}
+}
+
+func TestAutoReloadTriggeredOnceWhenUnpatchedAndIdle(t *testing.T) {
+	root := t.TempDir()
+	reloaded := make(chan bool, 1)
+	var sess *mockSession
+	d := New(Options{
+		ConfigDir:       filepath.Join(root, "cfg"),
+		BrainDir:        filepath.Join(root, "brain"),
+		SummariesDBPath: filepath.Join(root, "missing.db"),
+		PollInterval:    time.Hour,
+		SyncInterval:    time.Hour,
+		DiscoverTargets: func(_ string, _ int, _ time.Duration) ([]cdp.Target, error) {
+			return []cdp.Target{{ID: "t1", Type: "page", URL: "https://127.0.0.1:34111/c/1", WebSocketDebuggerURL: "ws://127.0.0.1:9229/1"}}, nil
+		},
+		CreateSession: func(_ cdp.Target) cdp.Session {
+			sess = newMockSession(&hostState{Mounted: true})
+			sess.sendHook = func(method string, _ any) (json.RawMessage, error) {
+				if method == "Page.reload" {
+					reloaded <- true
+				}
+				return json.RawMessage(`{}`), nil
+			}
+			// Simulate unpatched idle page verdict
+			return &reloadVerdictSession{mockSession: sess, verdict: `"reload"`}
+		},
+		InjectionScript: "/* mock */",
+	})
+	d.Start()
+	defer d.Stop()
+
+	select {
+	case <-reloaded:
+	case <-time.After(time.Second):
+		t.Fatal("expected Page.reload when page is unpatched and idle")
+	}
+}
+
+type reloadVerdictSession struct {
+	*mockSession
+	verdict string
+}
+
+func (r *reloadVerdictSession) Evaluate(expr string, returnByValue bool) (json.RawMessage, error) {
+	if strings.Contains(expr, "__agy_auto_reloaded") {
+		return json.RawMessage(r.verdict), nil
+	}
+	return r.mockSession.Evaluate(expr, returnByValue)
+}
+
+func TestParseRunningSideParentIDs(t *testing.T) {
+	raw := []byte(`{
+		"trajectorySummaries": {
+			"parent-1": {
+				"status": "CASCADE_RUN_STATUS_IDLE",
+				"trajectoryType": "CORTEX_TRAJECTORY_TYPE_CASCADE",
+				"annotations": { "sideQuestionCascadeIds": ["side-run", "side-idle"] }
+			},
+			"parent-2": {
+				"status": "CASCADE_RUN_STATUS_RUNNING",
+				"trajectoryType": "CORTEX_TRAJECTORY_TYPE_CASCADE",
+				"annotations": { "sideQuestionCascadeIds": ["side-busy"] }
+			},
+			"side-run": {
+				"status": "CASCADE_RUN_STATUS_RUNNING",
+				"trajectoryType": "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
+			},
+			"side-idle": {
+				"status": "CASCADE_RUN_STATUS_IDLE",
+				"trajectoryType": "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
+			},
+			"side-busy": {
+				"status": "CASCADE_RUN_STATUS_BUSY",
+				"trajectoryType": "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
+			}
+		}
+	}`)
+	got := parseRunningSideParentIDs(raw, "")
+	if len(got) != 2 || got[0] != "parent-1" || got[1] != "parent-2" {
+		t.Fatalf("expected [parent-1 parent-2], got %v", got)
+	}
+}
