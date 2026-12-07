@@ -234,8 +234,18 @@
   }
 
   function findNativeContextIndicator(composerBox) {
-    if (!composerBox || typeof composerBox.querySelector !== 'function') return null;
-    return composerBox.querySelector('[data-testid="context-usage-indicator"]');
+    if (!composerBox) return null;
+    const scope =
+      (typeof composerBox.closest === 'function' &&
+        (composerBox.closest('.surface-composer-card') ||
+          composerBox.closest('[data-testid="side-question-tab-composer"]') ||
+          composerBox.closest('.agy-composer-footer')?.parentElement)) ||
+      composerBox;
+    if (typeof scope.querySelector === 'function') {
+      const hit = scope.querySelector('[data-testid="context-usage-indicator"]');
+      if (hit) return hit;
+    }
+    return null;
   }
 
   function isSideComposerElement(el) {
