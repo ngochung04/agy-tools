@@ -33,6 +33,13 @@
     return val.toLocaleString('en-US');
   }
 
+  function fmtPopupTokens(n) {
+    const val = Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+    if (val <= 10_000) return val.toLocaleString('en-US');
+    if (val < 1_000_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+    return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  }
+
   function fmtPct(pct) {
     const val = Number.isFinite(pct) && pct >= 0 ? pct : 0;
     return `${val.toFixed(1)}%`;
@@ -495,9 +502,9 @@
         ? '0'
         : `${data.compactionCount} ${data.compactionCount === 1 ? 'time' : 'times'}`;
     const rows = [
-      ['Cache read', `${fmtExact(data.cacheRead)} (${data.cacheHit.toFixed(2)}% hit)`],
-      ['New input', fmtExact(data.inputNew)],
-      ['Last output', `${fmtExact(data.outTok)} tok (${fmtSpeed(data.tokPerSec)})`],
+      ['Cache read', `${fmtPopupTokens(data.cacheRead)} (${data.cacheHit.toFixed(2)}% hit)`],
+      ['New input', fmtPopupTokens(data.inputNew)],
+      ['Last output', `${fmtPopupTokens(data.outTok)} tok (${fmtSpeed(data.tokPerSec)})`],
       ['Compactions', compactLabel],
     ];
     for (const [label, val] of rows) {
@@ -666,7 +673,6 @@
       });
     };
     attachNativeHover(ctxPill);
-    attachNativeHover(cachePill);
 
     return {
       slotKey,
@@ -954,11 +960,6 @@
     }
     if (slot.cachePillEl) {
       slot.cachePillEl.style.display = showCache ? 'inline-flex' : 'none';
-      if (nativeBtn) {
-        slot.cachePillEl.classList.add('agy-ctx-clickable');
-      } else {
-        slot.cachePillEl.classList.remove('agy-ctx-clickable');
-      }
     }
 
     if (showCtx || showCache) {
