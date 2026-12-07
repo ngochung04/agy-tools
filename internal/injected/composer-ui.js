@@ -116,15 +116,16 @@
   }
 
   let styleEl = null;
-  let popoverEl = null;
   let observer = null;
   let remountTimer = null;
   let lastPayload = null;
-  let lastPopoverSig = '';
   let lastHostSig = '';
-  let hoverSlotKey = null;
-  let hoverAnchorEl = null;
   let activeNativeDialogSlotKey = null;
+  let activeNativeAnchorEl = null;
+  let nativeCloseTimer = null;
+  let nativeHoveringPill = false;
+  let nativeHoveringDialog = false;
+  let nativePinnedByClick = false;
   let cachedTrajCtx = null;
   const knownSidebarMap = new Map(); // convId -> { percent, level, compactionCount }
   const slots = new Map(); // slotKey -> SlotState
@@ -225,27 +226,9 @@
     return false;
   }
 
-  function findRightToolbarAnchor(composerBox) {
+  function findNativeContextIndicator(composerBox) {
     if (!composerBox || typeof composerBox.querySelector !== 'function') return null;
-    const ctxInd = composerBox.querySelector('[data-testid="context-usage-indicator"]');
-    const permBtn = composerBox.querySelector('[data-testid="permissions-selector-trigger"]');
-    const rightGroup =
-      ctxInd?.parentNode ||
-      permBtn?.parentNode ||
-      composerBox.querySelector('.agy-composer-footer > .shrink-0');
-    if (!rightGroup) return null;
-
-    if (ctxInd && ctxInd.parentNode === rightGroup) {
-      return { toolbar: rightGroup, insertBeforeNode: ctxInd, insertAfter: null, isRight: true, ctxIndBtn: ctxInd };
-    }
-    if (permBtn && permBtn.parentNode === rightGroup) {
-      return { toolbar: rightGroup, insertBeforeNode: null, insertAfter: permBtn, isRight: true, ctxIndBtn: null };
-    }
-    const lastChild = rightGroup.lastElementChild || null;
-    if (lastChild) {
-      return { toolbar: rightGroup, insertBeforeNode: lastChild, insertAfter: null, isRight: true, ctxIndBtn: null };
-    }
-    return { toolbar: rightGroup, insertBeforeNode: null, insertAfter: null, isRight: true, ctxIndBtn: null };
+    return composerBox.querySelector('[data-testid="context-usage-indicator"]');
   }
 
   function isSideComposerElement(el) {
@@ -296,9 +279,15 @@
           if (modelBtn && modelBtn.parentNode) {
             if (!seenBoxes.has(cur)) {
               seenBoxes.add(cur);
-              const rightAnchor = findRightToolbarAnchor(cur);
-              const anchor = rightAnchor || { ...findHorizontalRowAnchor(modelBtn, cur), insertBeforeNode: null, isRight: false, ctxIndBtn: null };
-              primaryMatches.push({ composerBox: cur, modelBtn, ...anchor, isSide });
+              const { toolbar, insertAfter } = findHorizontalRowAnchor(modelBtn, cur);
+              primaryMatches.push({
+                composerBox: cur,
+                modelBtn,
+                toolbar,
+                insertAfter,
+                ctxIndBtn: findNativeContextIndicator(cur),
+                isSide,
+              });
             }
             break;
           }
@@ -306,16 +295,28 @@
             const anchorBtn = buttons[1]?.parentNode ? buttons[1] : buttons[0];
             if (!seenBoxes.has(cur)) {
               seenBoxes.add(cur);
-              const rightAnchor = findRightToolbarAnchor(cur);
-              const anchor = rightAnchor || { ...findHorizontalRowAnchor(anchorBtn, cur), insertBeforeNode: null, isRight: false, ctxIndBtn: null };
-              primaryMatches.push({ composerBox: cur, modelBtn: anchorBtn, ...anchor, isSide });
+              const { toolbar, insertAfter } = findHorizontalRowAnchor(anchorBtn, cur);
+              primaryMatches.push({
+                composerBox: cur,
+                modelBtn: anchorBtn,
+                toolbar,
+                insertAfter,
+                ctxIndBtn: findNativeContextIndicator(cur),
+                isSide,
+              });
             }
             break;
           }
           if (hasFooter && buttons[1]?.parentNode) {
-            const rightAnchor = findRightToolbarAnchor(cur);
-            const anchor = rightAnchor || { ...findHorizontalRowAnchor(buttons[1], cur), insertBeforeNode: null, isRight: false, ctxIndBtn: null };
-            fallbackMatch = { composerBox: cur, modelBtn: buttons[1], ...anchor, isSide };
+            const { toolbar, insertAfter } = findHorizontalRowAnchor(buttons[1], cur);
+            fallbackMatch = {
+              composerBox: cur,
+              modelBtn: buttons[1],
+              toolbar,
+              insertAfter,
+              ctxIndBtn: findNativeContextIndicator(cur),
+              isSide,
+            };
           }
         }
         cur = cur.parentNode;
@@ -343,40 +344,127 @@
     return assigned;
   }
 
-  function ensurePopover() {
-    popoverEl = doc.getElementById('agy-composer-popover');
-    if (!popoverEl) {
-      popoverEl = doc.createElement('div');
-      popoverEl.id = 'agy-composer-popover';
-      popoverEl.setAttribute('data-agy-own', '1');
-      doc.body.appendChild(popoverEl);
+  function getSlotNativeIndicator(slot) {
+    if (!slot) return null;
+    if (slot.ctxIndBtn && slot.ctxIndBtn.isConnected) return slot.ctxIndBtn;
+    const found = findNativeContextIndicator(slot.composerBox);
+    slot.ctxIndBtn = found;
+    return found;
+  }
+
+  function clearNativeCloseTimer() {
+    if (nativeCloseTimer) {
+      window.clearTimeout(nativeCloseTimer);
+      nativeCloseTimer = null;
     }
-    return popoverEl;
   }
 
-  function hidePopover() {
-    hoverSlotKey = null;
-    hoverAnchorEl = null;
-    if (popoverEl) popoverEl.style.display = 'none';
+  function closeNativeContextPanelIfOpen() {
+    clearNativeCloseTimer();
+    const slot = activeNativeDialogSlotKey ? slots.get(activeNativeDialogSlotKey) : null;
+    const nativeBtn = getSlotNativeIndicator(slot) || doc.querySelector('[data-testid="context-usage-indicator"][aria-expanded="true"]');
+    if (nativeBtn && nativeBtn.getAttribute('aria-expanded') === 'true') {
+      try {
+        nativeBtn.click();
+      } catch {
+        // ignore
+      }
+    }
+    nativePinnedByClick = false;
+    nativeHoveringDialog = false;
   }
 
-  function positionPopover(anchorPill) {
-    if (!popoverEl || !anchorPill) return;
-    const rect = anchorPill.getBoundingClientRect();
-    const popWidth = 270;
-    const winW = window.innerWidth || 1280;
-    const isRightSide = Boolean(anchorPill.closest?.('.agy-composer-telemetry[data-agy-right="1"]'));
-    const rawLeft = isRightSide ? rect.right - popWidth : rect.left;
-    const left = Math.max(8, Math.min(winW - popWidth - 8, rawLeft));
-    const top = Math.max(8, rect.top - 10);
-    popoverEl.style.left = `${Math.round(left)}px`;
-    popoverEl.style.top = `${Math.round(top)}px`;
-    popoverEl.style.transform = 'translateY(-100%)';
+  function scheduleNativeContextClose() {
+    clearNativeCloseTimer();
+    if (nativePinnedByClick) return;
+    nativeCloseTimer = window.setTimeout(() => {
+      nativeCloseTimer = null;
+      if (nativeHoveringPill || nativeHoveringDialog || nativePinnedByClick) return;
+      closeNativeContextPanelIfOpen();
+    }, 180);
+  }
+
+  function repositionNativeContextPanel(panel) {
+    if (!panel) return;
+    const dialog = panel.closest?.('[role="dialog"]');
+    const positioner = dialog?.parentElement;
+    const anchor = activeNativeAnchorEl && activeNativeAnchorEl.isConnected
+      ? activeNativeAnchorEl
+      : (activeNativeDialogSlotKey ? slots.get(activeNativeDialogSlotKey)?.ctxPillEl : null);
+    if (!dialog || !positioner || !anchor) return;
+    try {
+      const aRect = anchor.getBoundingClientRect();
+      const dRect = dialog.getBoundingClientRect();
+      const popW = dRect.width || 320;
+      const popH = dRect.height || 300;
+      const winW = window.innerWidth || 1280;
+      const x = Math.max(8, Math.min(winW - popW - 8, Math.round(aRect.left)));
+      const y = Math.max(8, Math.round(aRect.top - popH - 10));
+      positioner.style.setProperty('transform', `translate(${x}px, ${y}px)`, 'important');
+    } catch {
+      // ignore
+    }
+  }
+
+  function bindNativeDialogHover(panel) {
+    const dialog = panel?.closest?.('[role="dialog"]');
+    if (!dialog || dialog.getAttribute('data-agy-hover-bound') === '1') return;
+    dialog.setAttribute('data-agy-hover-bound', '1');
+    dialog.addEventListener('mouseenter', () => {
+      nativeHoveringDialog = true;
+      clearNativeCloseTimer();
+    });
+    dialog.addEventListener('mouseleave', () => {
+      nativeHoveringDialog = false;
+      scheduleNativeContextClose();
+    });
+  }
+
+  function openNativeContextPanel(slotKey, anchorEl) {
+    clearNativeCloseTimer();
+    const slot = slots.get(slotKey);
+    const nativeBtn = getSlotNativeIndicator(slot);
+    if (!nativeBtn) return;
+
+    // If another slot's native panel is open, close it first
+    if (activeNativeDialogSlotKey && activeNativeDialogSlotKey !== slotKey) {
+      const prevBtn = getSlotNativeIndicator(slots.get(activeNativeDialogSlotKey));
+      if (prevBtn && prevBtn !== nativeBtn && prevBtn.getAttribute('aria-expanded') === 'true') {
+        try { prevBtn.click(); } catch { /* ignore */ }
+      }
+    }
+
+    activeNativeDialogSlotKey = slotKey;
+    activeNativeAnchorEl = anchorEl || slot.ctxPillEl;
+    if (nativeBtn.getAttribute('aria-expanded') !== 'true') {
+      try {
+        nativeBtn.click();
+      } catch {
+        // ignore
+      }
+    }
+    const syncPanel = () => {
+      const panel = doc.querySelector('[data-testid="context-usage-panel"]');
+      if (!panel) return;
+      bindNativeDialogHover(panel);
+      injectIntoNativeContextPanel();
+      repositionNativeContextPanel(panel);
+    };
+    syncPanel();
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(syncPanel);
+    }
+    window.setTimeout(syncPanel, 25);
   }
 
   function injectIntoNativeContextPanel() {
     const panel = doc.querySelector('[data-testid="context-usage-panel"]');
-    if (!panel) return;
+    if (!panel) {
+      nativeHoveringDialog = false;
+      nativePinnedByClick = false;
+      return;
+    }
+    bindNativeDialogHover(panel);
     const slot =
       (activeNativeDialogSlotKey && slots.get(activeNativeDialogSlotKey)) ||
       slots.get('main') ||
@@ -385,9 +473,12 @@
     const data = slot?.popoverData;
     if (!data) return;
 
-    const sig = `${data.cacheRead}|${data.cacheHit.toFixed(2)}|${data.inputNew}|${data.outTok}|${data.tokPerSec ?? ''}|${data.compactionCount}|${data.modelText}|${data.estBadge}`;
+    const sig = `${data.cacheRead}|${data.cacheHit.toFixed(2)}|${data.inputNew}|${data.outTok}|${data.tokPerSec ?? ''}|${data.compactionCount}`;
     let extra = panel.querySelector('.agy-native-telemetry');
-    if (extra && extra.getAttribute('data-agy-sig') === sig) return;
+    if (extra && extra.getAttribute('data-agy-sig') === sig) {
+      repositionNativeContextPanel(panel);
+      return;
+    }
     if (!extra) {
       extra = doc.createElement('div');
       extra.className = 'agy-native-telemetry';
@@ -420,64 +511,7 @@
       dl.appendChild(dd);
     }
     extra.appendChild(dl);
-
-    const modelLine = doc.createElement('div');
-    modelLine.className = 'agy-native-model';
-    modelLine.textContent = `Model: ${data.modelText}${data.estBadge}`;
-    extra.appendChild(modelLine);
-  }
-
-  function renderPopoverDom(data, theme) {
-    if (!popoverEl || !data) return;
-    const sig = `${theme}|${data.slotTitle}|${data.ringZone}|${data.pct.toFixed(1)}|${data.cur}|${data.lim}|${data.prefix}|${data.rem}|${data.cacheRead}|${data.cacheHit.toFixed(2)}|${data.inputNew}|${data.outTok}|${data.tokPerSec ?? ''}|${data.compactionCount}|${data.modelText}|${data.estBadge}`;
-    if (sig === lastPopoverSig && popoverEl.children && popoverEl.children.length > 0) return;
-    lastPopoverSig = sig;
-    popoverEl.setAttribute('data-agy-theme', theme);
-    popoverEl.setAttribute('data-ring-zone', data.ringZone);
-    popoverEl.textContent = '';
-
-    const header = doc.createElement('div');
-    header.className = 'agy-pop-header';
-    const hTitle = doc.createElement('span');
-    hTitle.textContent = data.slotTitle || 'Context Window';
-    const hPct = doc.createElement('span');
-    hPct.className = 'agy-pop-pct';
-    hPct.textContent = fmtPct(data.pct);
-    header.appendChild(hTitle);
-    header.appendChild(hPct);
-    popoverEl.appendChild(header);
-
-    const compactLabel =
-      data.compactionCount === 0
-        ? '0'
-        : `${data.compactionCount} ${data.compactionCount === 1 ? 'time' : 'times'}`;
-
-    const rows = [
-      ['Context', `${fmtExact(data.cur)} / ${data.prefix}${fmtExact(data.lim)} tokens`],
-      ['Remaining', `${fmtExact(data.rem)} tokens`],
-      ['Cache read', `${fmtExact(data.cacheRead)} (${data.cacheHit.toFixed(2)}% hit)`],
-      ['New input', fmtExact(data.inputNew)],
-      ['Last output', `${fmtExact(data.outTok)} tok (${fmtSpeed(data.tokPerSec)})`],
-      ['Compactions', compactLabel],
-    ];
-    for (const [label, val] of rows) {
-      const row = doc.createElement('div');
-      row.className = 'agy-pop-row';
-      const lEl = doc.createElement('span');
-      lEl.className = 'agy-pop-label';
-      lEl.textContent = label;
-      const vEl = doc.createElement('span');
-      vEl.className = 'agy-pop-val';
-      vEl.textContent = val;
-      row.appendChild(lEl);
-      row.appendChild(vEl);
-      popoverEl.appendChild(row);
-    }
-
-    const muted = doc.createElement('div');
-    muted.className = 'agy-pop-muted';
-    muted.textContent = `Model: ${data.modelText}${data.estBadge}`;
-    popoverEl.appendChild(muted);
+    repositionNativeContextPanel(panel);
   }
 
   function buildSlotNodes(slotKey, theme) {
@@ -606,44 +640,33 @@
     glow.setAttribute('data-agy-slot', slotKey);
     glow.setAttribute('aria-hidden', 'true');
 
-    const attachPopoverHover = (el) => {
+    const attachNativeHover = (el) => {
       el.addEventListener('mouseenter', () => {
-        if (doc.querySelector('[data-testid="context-usage-panel"]')) return;
-        hoverSlotKey = slotKey;
-        hoverAnchorEl = el;
-        const slot = slots.get(slotKey);
-        ensurePopover();
-        if (slot && slot.popoverData) {
-          renderPopoverDom(slot.popoverData, detectTheme(slot.composerBox));
-        }
-        positionPopover(el);
-        popoverEl.style.display = 'block';
+        nativeHoveringPill = true;
+        openNativeContextPanel(slotKey, el);
       });
       el.addEventListener('mouseleave', () => {
-        if (hoverSlotKey === slotKey && hoverAnchorEl === el) hidePopover();
+        nativeHoveringPill = false;
+        scheduleNativeContextClose();
+      });
+      el.addEventListener('click', (ev) => {
+        const slot = slots.get(slotKey);
+        const nativeBtn = getSlotNativeIndicator(slot);
+        if (!nativeBtn) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        clearNativeCloseTimer();
+        const isOpen = nativeBtn.getAttribute('aria-expanded') === 'true' && activeNativeDialogSlotKey === slotKey;
+        if (isOpen && nativePinnedByClick) {
+          closeNativeContextPanelIfOpen();
+        } else {
+          nativePinnedByClick = true;
+          openNativeContextPanel(slotKey, el);
+        }
       });
     };
-    attachPopoverHover(ctxPill);
-    attachPopoverHover(cachePill);
-
-    ctxPill.addEventListener('click', (ev) => {
-      const slot = slots.get(slotKey);
-      const nativeBtn =
-        slot?.ctxIndBtn && slot.ctxIndBtn.isConnected
-          ? slot.ctxIndBtn
-          : slot?.composerBox?.querySelector?.('[data-testid="context-usage-indicator"]');
-      if (!nativeBtn) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      hidePopover();
-      activeNativeDialogSlotKey = slotKey;
-      try {
-        nativeBtn.click();
-      } catch {
-        // ignore click forwarding failure
-      }
-      window.setTimeout(injectIntoNativeContextPanel, 20);
-    });
+    attachNativeHover(ctxPill);
+    attachNativeHover(cachePill);
 
     return {
       slotKey,
@@ -677,20 +700,18 @@
 
   function removeSlotNodes(slot) {
     if (!slot) return;
-    if (hoverSlotKey === slot.slotKey) hidePopover();
+    if (activeNativeDialogSlotKey === slot.slotKey) closeNativeContextPanelIfOpen();
     try { slot.rootEl?.remove(); } catch { /* ignore */ }
     try { slot.glowEl?.remove(); } catch { /* ignore */ }
   }
 
   function mountIfNeeded() {
     ensureStyle();
-    ensurePopover();
 
     const anchors = findAllComposerAnchors();
     if (anchors.length === 0) {
       for (const slot of slots.values()) removeSlotNodes(slot);
       slots.clear();
-      hidePopover();
       return false;
     }
 
@@ -704,12 +725,11 @@
 
     let didAttach = false;
     for (const anchor of anchors) {
-      const { slotKey, composerBox, modelBtn, toolbar, insertBeforeNode, insertAfter, isRight, ctxIndBtn } = anchor;
+      const { slotKey, composerBox, modelBtn, toolbar, insertAfter, ctxIndBtn } = anchor;
       let slot = slots.get(slotKey);
       if (slot && slot.composerBox === composerBox && isSlotConnected(slot)) {
         slot.modelBtn = modelBtn;
-        slot.ctxIndBtn = ctxIndBtn || composerBox.querySelector?.('[data-testid="context-usage-indicator"]') || null;
-        slot.rootEl.setAttribute('data-agy-right', isRight ? '1' : '0');
+        slot.ctxIndBtn = ctxIndBtn || findNativeContextIndicator(composerBox);
         continue;
       }
       if (slot) {
@@ -719,16 +739,9 @@
       slot = buildSlotNodes(slotKey, theme);
       slot.composerBox = composerBox;
       slot.modelBtn = modelBtn;
-      slot.ctxIndBtn = ctxIndBtn || composerBox.querySelector?.('[data-testid="context-usage-indicator"]') || null;
-      slot.rootEl.setAttribute('data-agy-right', isRight ? '1' : '0');
+      slot.ctxIndBtn = ctxIndBtn || findNativeContextIndicator(composerBox);
 
-      if (insertBeforeNode && insertBeforeNode.parentNode === toolbar) {
-        toolbar.insertBefore(slot.rootEl, insertBeforeNode);
-      } else if (insertAfter && insertAfter.parentNode === toolbar) {
-        toolbar.insertBefore(slot.rootEl, insertAfter.nextSibling);
-      } else {
-        toolbar.appendChild(slot.rootEl);
-      }
+      toolbar.insertBefore(slot.rootEl, insertAfter.nextSibling);
       try {
         const cs = window.getComputedStyle(composerBox);
         if (cs && cs.position === 'static') {
@@ -924,14 +937,9 @@
     const showCtx = features.context !== false;
     const showCache = features.cache !== false;
     slot.rootEl.setAttribute('data-agy-ctx-on', showCtx ? '1' : '0');
-    const nativeBtn =
-      slot.ctxIndBtn && slot.ctxIndBtn.isConnected
-        ? slot.ctxIndBtn
-        : slot.composerBox?.querySelector?.('[data-testid="context-usage-indicator"]') || null;
-    slot.ctxIndBtn = nativeBtn;
+    const nativeBtn = getSlotNativeIndicator(slot);
     if (!showCtx) {
       slot.ctxPillEl.style.display = 'none';
-      if (!showCache && hoverSlotKey === slot.slotKey) hidePopover();
     } else {
       slot.ctxPillEl.style.display = 'inline-flex';
       if (nativeBtn) {
@@ -946,7 +954,11 @@
     }
     if (slot.cachePillEl) {
       slot.cachePillEl.style.display = showCache ? 'inline-flex' : 'none';
-      if (!showCache && hoverAnchorEl === slot.cachePillEl) hidePopover();
+      if (nativeBtn) {
+        slot.cachePillEl.classList.add('agy-ctx-clickable');
+      } else {
+        slot.cachePillEl.classList.remove('agy-ctx-clickable');
+      }
     }
 
     if (showCtx || showCache) {
@@ -996,18 +1008,6 @@
         pct, cur, lim, prefix, rem, cacheRead, cacheHit, inputNew, outTok,
         tokPerSec: telemetry.tokPerSec, compactionCount, ringZone, modelText, estBadge,
       };
-
-      if (hoverSlotKey === slot.slotKey) {
-        if (doc.querySelector('[data-testid="context-usage-panel"]')) {
-          hidePopover();
-        } else {
-          renderPopoverDom(slot.popoverData, theme);
-          positionPopover(hoverAnchorEl || slot.ctxPillEl);
-        }
-      } else if (!hoverSlotKey && slot.slotKey === 'main') {
-        // Keep popover DOM freshly populated with main telemetry for tests & instant hover
-        renderPopoverDom(slot.popoverData, theme);
-      }
       injectIntoNativeContextPanel();
     }
 
@@ -1246,7 +1246,7 @@
   function isOwnNode(node) {
     let cur = node;
     while (cur) {
-      if (cur === popoverEl || cur === styleEl) return true;
+      if (cur === styleEl) return true;
       if (typeof cur.getAttribute === 'function' && cur.getAttribute('data-agy-own') === '1') return true;
       if (cur.id && cur.id.startsWith('agy-')) return true;
       cur = cur.parentNode;
@@ -1448,7 +1448,7 @@
       window.clearTimeout(remountTimer);
       remountTimer = null;
     }
-    hidePopover();
+    clearNativeCloseTimer();
     for (const slot of slots.values()) removeSlotNodes(slot);
     slots.clear();
     knownSidebarMap.clear();
@@ -1478,11 +1478,13 @@
         el.remove();
       }
     }
-    popoverEl = null;
     styleEl = null;
-    lastPopoverSig = '';
     lastHostSig = '';
     activeNativeDialogSlotKey = null;
+    activeNativeAnchorEl = null;
+    nativeHoveringPill = false;
+    nativeHoveringDialog = false;
+    nativePinnedByClick = false;
     cachedTrajCtx = null;
     if (window.__agyHiddenProjects) {
       window.__agyHiddenProjects = new Set();
