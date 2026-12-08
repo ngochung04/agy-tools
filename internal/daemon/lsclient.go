@@ -17,13 +17,60 @@ import (
 	"agy-composer/internal/transcript"
 )
 
+type SwarmSummary struct {
+	Total   int `json:"total"`
+	Running int `json:"running"`
+}
+
+type SidebarActivity struct {
+	SideHasParentIDs     []string                `json:"sideHasParentIds"`
+	SideRunningParentIDs []string                `json:"sideRunningParentIds"`
+	SwarmByParent        map[string]SwarmSummary `json:"swarmByParent"`
+}
+
+type QuotaBucket struct {
+	Window            string   `json:"window"`
+	RemainingFraction *float64 `json:"remainingFraction,omitempty"`
+	ResetTime         string   `json:"resetTime,omitempty"`
+}
+
+type QuotaGroup struct {
+	DisplayName string        `json:"displayName"`
+	Description string        `json:"description,omitempty"`
+	Buckets     []QuotaBucket `json:"buckets"`
+}
+
+type lsQuotaSummaryResp struct {
+	Response struct {
+		Groups []struct {
+			DisplayName string `json:"displayName"`
+			Description string `json:"description"`
+			Buckets     []struct {
+				Window            string   `json:"window"`
+				RemainingFraction *float64 `json:"remainingFraction"`
+				ResetTime         string   `json:"resetTime"`
+			} `json:"buckets"`
+		} `json:"groups"`
+	} `json:"response"`
+}
+
 type lsTrajectoriesResp struct {
 	TrajectorySummaries map[string]struct {
 		Status         string `json:"status"`
+		NotFullyIdle   bool   `json:"notFullyIdle"`
+		Killed         bool   `json:"killed"`
 		TrajectoryType string `json:"trajectoryType"`
 		Annotations    struct {
 			SideQuestionCascadeIDs []string `json:"sideQuestionCascadeIds"`
 		} `json:"annotations"`
+		TrajectoryMetadata struct {
+			ParentConversationID string `json:"parentConversationId"`
+			RootConversationID   string `json:"rootConversationId"`
+			SubagentSpec         *struct {
+				TypeName string `json:"typeName"`
+				Role     string `json:"role"`
+			} `json:"subagentSpec"`
+		} `json:"trajectoryMetadata"`
 	} `json:"trajectorySummaries"`
 }
 
@@ -137,52 +184,101 @@ func postLSRPC(lsAddr, csrfToken, path string, timeout time.Duration) ([]byte, e
 	return io.ReadAll(io.LimitReader(br, 8*1024*1024))
 }
 
-func parseRunningSideParentIDs(raw []byte, summariesDBPath string) []string {
-	var resp lsTrajectoriesResp
-	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.TrajectorySummaries) == 0 {
+func isSwarmWorkerSpec(typeName, role string) bool {
+	tn := strings.ToLower(strings.TrimSpace(typeName))
+	rl := strings.ToLower(strings.TrimSpace(role))
+	return tn == "worker" ||
+		strings.HasPrefix(tn, "teamwork_preview_") ||
+		strings.HasPrefix(rl, "swarm worker")
+}
+
+func sortedKeys(set map[string]struct{}) []string {
+	if len(set) == 0 {
 		return nil
 	}
-
-	sideToParent := map[string]string{}
-	for pid, sum := range resp.TrajectorySummaries {
-		for _, sid := range sum.Annotations.SideQuestionCascadeIDs {
-			if sid != "" {
-				sideToParent[sid] = pid
-			}
-		}
-	}
-
-	parentSet := map[string]struct{}{}
-	for id, sum := range resp.TrajectorySummaries {
-		if sum.TrajectoryType != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
-			continue
-		}
-		if sum.Status != "CASCADE_RUN_STATUS_RUNNING" && sum.Status != "CASCADE_RUN_STATUS_BUSY" {
-			continue
-		}
-		pid := sideToParent[id]
-		if pid == "" && summariesDBPath != "" {
-			pid = transcript.FindParentConversation(id, summariesDBPath)
-		}
-		if pid != "" {
-			parentSet[pid] = struct{}{}
-		}
-	}
-
-	if len(parentSet) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(parentSet))
-	for pid := range parentSet {
-		out = append(out, pid)
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
 	}
 	sort.Strings(out)
 	return out
 }
 
-func QueryRunningSideParentIDs(lsAddr, csrfToken, summariesDBPath string) []string {
+func parseSidebarActivity(raw []byte, summariesDBPath string) SidebarActivity {
+	var resp lsTrajectoriesResp
+	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.TrajectorySummaries) == 0 {
+		return SidebarActivity{}
+	}
+
+	sideToParent := map[string]string{}
+	sideHasSet := map[string]struct{}{}
+	for pid, sum := range resp.TrajectorySummaries {
+		if len(sum.Annotations.SideQuestionCascadeIDs) > 0 {
+			sideHasSet[pid] = struct{}{}
+			for _, sid := range sum.Annotations.SideQuestionCascadeIDs {
+				if sid != "" {
+					sideToParent[sid] = pid
+				}
+			}
+		}
+	}
+
+	sideRunSet := map[string]struct{}{}
+	swarmMap := map[string]SwarmSummary{}
+	for id, sum := range resp.TrajectorySummaries {
+		if sum.TrajectoryType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
+			pid := sideToParent[id]
+			if pid == "" && summariesDBPath != "" {
+				pid = transcript.FindParentConversation(id, summariesDBPath)
+			}
+			if pid != "" {
+				sideHasSet[pid] = struct{}{}
+				if !sum.Killed && (sum.Status == "CASCADE_RUN_STATUS_RUNNING" || sum.Status == "CASCADE_RUN_STATUS_BUSY") {
+					sideRunSet[pid] = struct{}{}
+				}
+			}
+			continue
+		}
+
+		spec := sum.TrajectoryMetadata.SubagentSpec
+		if spec == nil || !isSwarmWorkerSpec(spec.TypeName, spec.Role) {
+			continue
+		}
+		pid := strings.TrimSpace(sum.TrajectoryMetadata.RootConversationID)
+		if pid == "" {
+			pid = strings.TrimSpace(sum.TrajectoryMetadata.ParentConversationID)
+		}
+		if pid == "" && summariesDBPath != "" {
+			pid = transcript.FindParentConversation(id, summariesDBPath)
+		}
+		if pid == "" || pid == id {
+			continue
+		}
+		st := swarmMap[pid]
+		st.Total++
+		if !sum.Killed && (sum.Status == "CASCADE_RUN_STATUS_RUNNING" || sum.Status == "CASCADE_RUN_STATUS_BUSY" || sum.NotFullyIdle) {
+			st.Running++
+		}
+		swarmMap[pid] = st
+	}
+
+	if len(swarmMap) == 0 {
+		swarmMap = nil
+	}
+	return SidebarActivity{
+		SideHasParentIDs:     sortedKeys(sideHasSet),
+		SideRunningParentIDs: sortedKeys(sideRunSet),
+		SwarmByParent:        swarmMap,
+	}
+}
+
+func parseRunningSideParentIDs(raw []byte, summariesDBPath string) []string {
+	return parseSidebarActivity(raw, summariesDBPath).SideRunningParentIDs
+}
+
+func QuerySidebarActivity(lsAddr, csrfToken, summariesDBPath string) SidebarActivity {
 	if lsAddr == "" {
-		return nil
+		return SidebarActivity{}
 	}
 	raw, err := postLSRPC(
 		lsAddr,
@@ -191,7 +287,66 @@ func QueryRunningSideParentIDs(lsAddr, csrfToken, summariesDBPath string) []stri
 		1200*time.Millisecond,
 	)
 	if err != nil {
-		return nil
+		return SidebarActivity{}
 	}
-	return parseRunningSideParentIDs(raw, summariesDBPath)
+	return parseSidebarActivity(raw, summariesDBPath)
+}
+
+func QueryRunningSideParentIDs(lsAddr, csrfToken, summariesDBPath string) []string {
+	return QuerySidebarActivity(lsAddr, csrfToken, summariesDBPath).SideRunningParentIDs
+}
+
+func parseQuotaGroups(raw []byte) ([]QuotaGroup, bool) {
+	var resp lsQuotaSummaryResp
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, false
+	}
+	groups := resp.Response.Groups
+	if len(groups) == 0 {
+		return nil, false
+	}
+	out := make([]QuotaGroup, 0, len(groups))
+	for _, g := range groups {
+		buckets := make([]QuotaBucket, 0, len(g.Buckets))
+		for _, b := range g.Buckets {
+			w := strings.TrimSpace(b.Window)
+			if w == "" {
+				continue
+			}
+			qb := QuotaBucket{
+				Window:    w,
+				ResetTime: strings.TrimSpace(b.ResetTime),
+			}
+			if b.RemainingFraction != nil {
+				v := *b.RemainingFraction
+				qb.RemainingFraction = &v
+			}
+			buckets = append(buckets, qb)
+		}
+		if len(buckets) == 0 {
+			continue
+		}
+		out = append(out, QuotaGroup{
+			DisplayName: strings.TrimSpace(g.DisplayName),
+			Description: strings.TrimSpace(g.Description),
+			Buckets:     buckets,
+		})
+	}
+	return out, len(out) > 0
+}
+
+func QueryQuotaGroups(lsAddr, csrfToken string) ([]QuotaGroup, bool) {
+	if lsAddr == "" {
+		return nil, false
+	}
+	raw, err := postLSRPC(
+		lsAddr,
+		csrfToken,
+		"/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+		6*time.Second,
+	)
+	if err != nil {
+		return nil, false
+	}
+	return parseQuotaGroups(raw)
 }

@@ -17,6 +17,9 @@ type Features struct {
 	PinnedQuota         bool `json:"pinnedQuota"`
 	HideMissingProjects bool `json:"hideMissingProjects"`
 	StandaloneShowMore  bool `json:"standaloneShowMore"`
+	ModelPicker         bool `json:"modelPicker"`
+	CodeBlock           bool `json:"codeBlock"`
+	TitlebarQuota       bool `json:"titlebarQuota"`
 }
 
 type Thresholds struct {
@@ -45,6 +48,9 @@ func DefaultConfig() Config {
 			PinnedQuota:         true,
 			HideMissingProjects: true,
 			StandaloneShowMore:  true,
+			ModelPicker:         true,
+			CodeBlock:           true,
+			TitlebarQuota:       true,
 		},
 		GlowMode:       "always",
 		ShowExactOnBar: false,
@@ -115,6 +121,15 @@ func Load(configDir string) Config {
 			}
 			if v, ok := fm["standaloneShowMore"]; ok {
 				cfg.Features.StandaloneShowMore = v
+			}
+			if v, ok := fm["modelPicker"]; ok {
+				cfg.Features.ModelPicker = v
+			}
+			if v, ok := fm["codeBlock"]; ok {
+				cfg.Features.CodeBlock = v
+			}
+			if v, ok := fm["titlebarQuota"]; ok {
+				cfg.Features.TitlebarQuota = v
 			}
 		}
 	}
@@ -283,6 +298,24 @@ func SetKey(cfg *Config, dottedKey string, rawVal string) error {
 			return err
 		}
 		cfg.Features.StandaloneShowMore = v
+	case "features.modelPicker":
+		v, err := parseBool(rawVal)
+		if err != nil {
+			return err
+		}
+		cfg.Features.ModelPicker = v
+	case "features.codeBlock":
+		v, err := parseBool(rawVal)
+		if err != nil {
+			return err
+		}
+		cfg.Features.CodeBlock = v
+	case "features.titlebarQuota":
+		v, err := parseBool(rawVal)
+		if err != nil {
+			return err
+		}
+		cfg.Features.TitlebarQuota = v
 	case "thresholds.warn":
 		var f float64
 		if _, err := fmt.Sscanf(rawVal, "%f", &f); err != nil || f < 0 || f > 100 {

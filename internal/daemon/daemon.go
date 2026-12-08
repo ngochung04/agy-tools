@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -17,10 +16,7 @@ import (
 	"agy-composer/internal/transcript"
 )
 
-const (
-	fallbackConvTTL        = 5 * time.Second
-	runningRefreshInterval = 2 * time.Second
-)
+const fallbackConvTTL = 5 * time.Second
 
 var fetchMainJSPatterns = []map[string]string{
 	{"urlPattern": "*/main.js", "requestStage": "Request"},
@@ -49,15 +45,12 @@ type hostComposer struct {
 }
 
 type hostState struct {
-	ConversationID    string                                `json:"conversationId"`
-	ModelLabel        string                                `json:"modelLabel"`
-	IsGenerating      bool                                  `json:"isGenerating"`
-	Mounted           bool                                  `json:"mounted"`
-	AppContext        *transcript.AppContextUsage           `json:"appContext,omitempty"`
-	AppContexts       map[string]transcript.AppContextUsage `json:"appContexts,omitempty"`
-	Composers         []hostComposer                        `json:"composers"`
-	SidebarIDs        []string                              `json:"sidebarIds"`
-	RunningSidebarIDs []string                              `json:"runningSidebarIds"`
+	ConversationID string                      `json:"conversationId"`
+	ModelLabel     string                      `json:"modelLabel"`
+	IsGenerating   bool                        `json:"isGenerating"`
+	Mounted        bool                        `json:"mounted"`
+	AppContext     *transcript.AppContextUsage `json:"appContext,omitempty"`
+	Composers      []hostComposer              `json:"composers"`
 }
 
 type sideWatcherEntry struct {
@@ -69,23 +62,20 @@ type sideWatcherEntry struct {
 }
 
 type targetEntry struct {
-	mu                   sync.Mutex
-	id                   string
-	session              cdp.Session
-	watcher              *transcript.Watcher
-	sideWatchers         map[string]*sideWatcherEntry
-	conversationID       string
-	wasGenerating        bool
-	lastSidebarIDs       []string
-	runningSidebarIDs    map[string]struct{}
-	runningStopCh        chan struct{}
-	lastSidebarMap         map[string]transcript.SidebarSummary
+	mu                     sync.Mutex
+	id                     string
+	session                cdp.Session
+	watcher                *transcript.Watcher
+	sideWatchers           map[string]*sideWatcherEntry
+	conversationID         string
+	wasGenerating          bool
 	lastHiddenProjectIDs   []string
+	domSideHasParentID     string
 	domSideRunningParentID string
 	lastSentJSON           string
-	lastSnapshot         *transcript.Telemetry
-	syncing              bool
-	resyncRequested      bool
+	lastSnapshot           *transcript.Telemetry
+	syncing                bool
+	resyncRequested        bool
 }
 
 type Status struct {
@@ -117,12 +107,14 @@ type Daemon struct {
 	attaching         map[string]struct{}
 	fallbackConvID    string
 	fallbackConvAt    time.Time
-	missingProjSig           string
-	missingProjIDs           []string
-	missingProjInited        bool
-	lastSideRunningParentIDs []string
-	sidePollAt               time.Time
-	sidebarCache             *transcript.SidebarSummaryCache
+	missingProjSig      string
+	missingProjIDs      []string
+	missingProjInited   bool
+	lastSidebarActivity SidebarActivity
+	sidePollAt          time.Time
+	lastQuotaGroups     []QuotaGroup
+	quotaPollAt         time.Time
+	quotaPolling        bool
 }
 
 func New(opts Options) *Daemon {
@@ -174,12 +166,6 @@ func New(opts Options) *Daemon {
 		cfg:             cfg,
 		targets:         map[string]*targetEntry{},
 		attaching:       map[string]struct{}{},
-		sidebarCache: transcript.NewSidebarSummaryCache(
-			brainDir,
-			cfg,
-			filepath.Join(cfgDir, "sidebar-cache.json"),
-			500,
-		),
 	}
 }
 
@@ -237,7 +223,6 @@ func (d *Daemon) Stop() {
 		wg.Add(1)
 		go func(e *targetEntry) {
 			defer wg.Done()
-			d.stopRunningTimer(e)
 			e.watcher.Close()
 			e.mu.Lock()
 			for _, sw := range e.sideWatchers {
@@ -252,7 +237,6 @@ func (d *Daemon) Stop() {
 		}(entry)
 	}
 	wg.Wait()
-	d.sidebarCache.Close()
 }
 
 func (d *Daemon) Status() Status {
@@ -341,6 +325,7 @@ func (d *Daemon) TickOnce() {
 	}
 
 	d.pollRunningSideChats()
+	d.pollModelQuotas()
 }
 
 func strSlicesEqual(a, b []string) bool {
@@ -355,6 +340,57 @@ func strSlicesEqual(a, b []string) bool {
 	return true
 }
 
+func swarmMapsEqual(a, b map[string]SwarmSummary) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+func sidebarActivityEqual(a, b SidebarActivity) bool {
+	return strSlicesEqual(a.SideHasParentIDs, b.SideHasParentIDs) &&
+		strSlicesEqual(a.SideRunningParentIDs, b.SideRunningParentIDs) &&
+		swarmMapsEqual(a.SwarmByParent, b.SwarmByParent)
+}
+
+func quotaGroupsEqual(a, b []QuotaGroup) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].DisplayName != b[i].DisplayName || a[i].Description != b[i].Description || len(a[i].Buckets) != len(b[i].Buckets) {
+			return false
+		}
+		for j := range a[i].Buckets {
+			ab, bb := a[i].Buckets[j], b[i].Buckets[j]
+			if ab.Window != bb.Window || ab.ResetTime != bb.ResetTime {
+				return false
+			}
+			if (ab.RemainingFraction == nil) != (bb.RemainingFraction == nil) {
+				return false
+			}
+			if ab.RemainingFraction != nil && *ab.RemainingFraction != *bb.RemainingFraction {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func hasRunningSwarm(m map[string]SwarmSummary) bool {
+	for _, st := range m {
+		if st.Running > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Daemon) pollRunningSideChats() {
 	if d.lsAddr == "" {
 		return
@@ -364,21 +400,21 @@ func (d *Daemon) pollRunningSideChats() {
 		d.mu.Unlock()
 		return
 	}
-	// Adaptive LS poll interval: 2s when a side chat is open or running; 15s when idle
-	hasActiveOrOpenSide := len(d.lastSideRunningParentIDs) > 0
+	// Adaptive LS poll interval: 2s when a side chat or swarm is open/running; 15s when idle
+	hasActiveOrOpen := len(d.lastSidebarActivity.SideRunningParentIDs) > 0 || hasRunningSwarm(d.lastSidebarActivity.SwarmByParent)
 	entries := make([]*targetEntry, 0, len(d.targets))
 	for _, e := range d.targets {
 		entries = append(entries, e)
-		if !hasActiveOrOpenSide {
+		if !hasActiveOrOpen {
 			e.mu.Lock()
 			if len(e.sideWatchers) > 0 || e.domSideRunningParentID != "" {
-				hasActiveOrOpenSide = true
+				hasActiveOrOpen = true
 			}
 			e.mu.Unlock()
 		}
 	}
 	interval := 15 * time.Second
-	if hasActiveOrOpenSide {
+	if hasActiveOrOpen {
 		interval = 2 * time.Second
 	}
 	now := time.Now()
@@ -389,11 +425,11 @@ func (d *Daemon) pollRunningSideChats() {
 	d.sidePollAt = now
 	d.mu.Unlock()
 
-	next := QueryRunningSideParentIDs(d.lsAddr, d.lsCSRF, d.summariesDBPath)
+	next := QuerySidebarActivity(d.lsAddr, d.lsCSRF, d.summariesDBPath)
 	d.mu.Lock()
-	changed := !strSlicesEqual(d.lastSideRunningParentIDs, next)
+	changed := !sidebarActivityEqual(d.lastSidebarActivity, next)
 	if changed {
-		d.lastSideRunningParentIDs = next
+		d.lastSidebarActivity = next
 	}
 	d.mu.Unlock()
 
@@ -409,6 +445,59 @@ func (d *Daemon) pollRunningSideChats() {
 			d.pushUpdate(entry, *snap, wasGen)
 		}
 	}
+}
+
+func (d *Daemon) pollModelQuotas() {
+	if d.lsAddr == "" {
+		return
+	}
+	d.mu.Lock()
+	if !d.running || len(d.targets) == 0 || !d.cfg.Features.TitlebarQuota || d.quotaPolling {
+		d.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	if !d.quotaPollAt.IsZero() && now.Sub(d.quotaPollAt) < 60*time.Second {
+		d.mu.Unlock()
+		return
+	}
+	d.quotaPollAt = now
+	d.quotaPolling = true
+	d.mu.Unlock()
+
+	go func() {
+		defer func() {
+			d.mu.Lock()
+			d.quotaPolling = false
+			d.mu.Unlock()
+		}()
+		next, ok := QueryQuotaGroups(d.lsAddr, d.lsCSRF)
+		if !ok {
+			return
+		}
+		d.mu.Lock()
+		changed := !quotaGroupsEqual(d.lastQuotaGroups, next)
+		if changed {
+			d.lastQuotaGroups = next
+		}
+		entries := make([]*targetEntry, 0, len(d.targets))
+		if d.running && changed {
+			for _, e := range d.targets {
+				entries = append(entries, e)
+			}
+		}
+		d.mu.Unlock()
+
+		for _, entry := range entries {
+			entry.mu.Lock()
+			snap := entry.lastSnapshot
+			wasGen := entry.wasGenerating
+			entry.mu.Unlock()
+			if snap != nil {
+				d.pushUpdate(entry, *snap, wasGen)
+			}
+		}
+	}()
 }
 
 func (d *Daemon) SyncOnce() {
@@ -471,32 +560,14 @@ func (d *Daemon) attachTarget(target cdp.Target) {
 	}
 
 	entry := &targetEntry{
-		id:                target.ID,
-		session:           session,
-		sideWatchers:      map[string]*sideWatcherEntry{},
-		runningSidebarIDs: map[string]struct{}{},
-		lastSidebarMap:    map[string]transcript.SidebarSummary{},
+		id:           target.ID,
+		session:      session,
+		sideWatchers: map[string]*sideWatcherEntry{},
 	}
 
 	entry.watcher = transcript.NewWatcher(d.brainDir, d.summariesDBPath, d.getConfig(), func(snap transcript.Telemetry) {
 		entry.mu.Lock()
-		convID := entry.conversationID
 		wasGen := entry.wasGenerating
-		if convID != "" {
-			d.sidebarCache.SetFromTelemetry(convID, snap)
-			if d.getConfig().Features.Sidebar && containsStr(entry.lastSidebarIDs, convID) && (snap.HasData || snap.CompactionCount > 0) {
-				nextMap := make(map[string]transcript.SidebarSummary, len(entry.lastSidebarMap)+1)
-				for k, v := range entry.lastSidebarMap {
-					nextMap[k] = v
-				}
-				nextMap[convID] = transcript.SidebarSummary{
-					Percent:         round1(snap.Percent),
-					Level:           snap.Level,
-					CompactionCount: snap.CompactionCount,
-				}
-				entry.lastSidebarMap = nextMap
-			}
-		}
 		entry.mu.Unlock()
 		d.pushUpdate(entry, snap, wasGen)
 	})
@@ -594,7 +665,6 @@ func (d *Daemon) detachTarget(targetID string) {
 	if !ok {
 		return
 	}
-	d.stopRunningTimer(entry)
 	entry.watcher.Close()
 	entry.mu.Lock()
 	for _, sw := range entry.sideWatchers {
@@ -708,16 +778,11 @@ func (d *Daemon) syncTargetInner(entry *targetEntry) {
 	entry.watcher.SetConversation(convID, hs.ModelLabel, true)
 	if hs.AppContext != nil {
 		entry.watcher.SetAppContext(hs.AppContext)
-	} else if ac, ok := hs.AppContexts[convID]; ok {
-		entry.watcher.SetAppContext(&ac)
 	}
 	if hs.IsGenerating && !wasGen {
 		entry.watcher.MarkGeneratingStart(time.Now().UnixMilli())
 	}
 	snap := entry.watcher.Refresh()
-	if convID != "" {
-		d.sidebarCache.SetFromTelemetry(convID, snap)
-	}
 	if !hs.IsGenerating && wasGen {
 		entry.watcher.ClearGeneratingStart()
 	}
@@ -740,9 +805,13 @@ func (d *Daemon) syncTargetInner(entry *targetEntry) {
 	}
 	entry.mu.Unlock()
 
+	domSideHasParent := ""
 	domSideParent := ""
 	cfg := d.getConfig()
 	for slot, side := range activeSide {
+		if convID != "" && (side.HasMessages || side.ConversationID != "" || side.IsGenerating) {
+			domSideHasParent = convID
+		}
 		if side.IsGenerating && convID != "" {
 			domSideParent = convID
 		}
@@ -754,9 +823,6 @@ func (d *Daemon) syncTargetInner(entry *targetEntry) {
 				entry.mu.Lock()
 				s := sideSnap
 				sw.lastSnapshot = &s
-				if sw.conversationID != "" {
-					d.sidebarCache.SetFromTelemetry(sw.conversationID, sideSnap)
-				}
 				mainSnap := entry.lastSnapshot
 				mainGen := entry.wasGenerating
 				entry.mu.Unlock()
@@ -776,16 +842,11 @@ func (d *Daemon) syncTargetInner(entry *targetEntry) {
 		sw.watcher.SetConversation(sideConvID, side.ModelLabel, true)
 		if side.AppContext != nil {
 			sw.watcher.SetAppContext(side.AppContext)
-		} else if ac, ok := hs.AppContexts[sideConvID]; ok {
-			sw.watcher.SetAppContext(&ac)
 		}
 		if side.IsGenerating && !prevSideGen {
 			sw.watcher.MarkGeneratingStart(time.Now().UnixMilli())
 		}
 		sideSnap := sw.watcher.Refresh()
-		if sideConvID != "" {
-			d.sidebarCache.SetFromTelemetry(sideConvID, sideSnap)
-		}
 		if !side.IsGenerating && prevSideGen {
 			sw.watcher.ClearGeneratingStart()
 		}
@@ -798,121 +859,14 @@ func (d *Daemon) syncTargetInner(entry *targetEntry) {
 		entry.mu.Unlock()
 	}
 
-	// Only refresh unseen sidebar IDs, background running sessions, or just-finished sessions
-	nextRunning := make(map[string]struct{}, len(hs.RunningSidebarIDs))
-	for _, id := range hs.RunningSidebarIDs {
-		if id != "" {
-			nextRunning[id] = struct{}{}
-		}
-	}
-	refreshIDs := map[string]struct{}{}
-	for id := range nextRunning {
-		if id != convID {
-			refreshIDs[id] = struct{}{}
-		}
-	}
-	entry.mu.Lock()
-	for prevID := range entry.runningSidebarIDs {
-		if _, still := nextRunning[prevID]; !still && prevID != convID {
-			refreshIDs[prevID] = struct{}{}
-		}
-	}
-	entry.lastSidebarIDs = hs.SidebarIDs
-	entry.runningSidebarIDs = nextRunning
-	entry.mu.Unlock()
-
-	d.updateRunningTimer(entry)
-
-	sidebarMap := map[string]transcript.SidebarSummary{}
-	if cfg.Features.Sidebar && len(hs.SidebarIDs) > 0 {
-		sidebarMap = d.sidebarCache.GetSummariesWithApp(hs.SidebarIDs, refreshIDs, hs.AppContexts)
-		if convID != "" && containsStr(hs.SidebarIDs, convID) && (snap.HasData || snap.CompactionCount > 0) {
-			sidebarMap[convID] = transcript.SidebarSummary{
-				Percent:         round1(snap.Percent),
-				Level:           snap.Level,
-				CompactionCount: snap.CompactionCount,
-			}
-		}
-	}
-
 	hiddenIDs := d.getMissingProjectIDs(false)
 	entry.mu.Lock()
-	entry.lastSidebarMap = sidebarMap
 	entry.lastHiddenProjectIDs = hiddenIDs
+	entry.domSideHasParentID = domSideHasParent
 	entry.domSideRunningParentID = domSideParent
 	entry.mu.Unlock()
 
 	d.pushUpdate(entry, snap, hs.IsGenerating)
-}
-
-func (d *Daemon) updateRunningTimer(entry *targetEntry) {
-	entry.mu.Lock()
-	hasBg := false
-	for id := range entry.runningSidebarIDs {
-		if id != entry.conversationID {
-			hasBg = true
-			break
-		}
-	}
-	if hasBg && entry.runningStopCh == nil {
-		stopCh := make(chan struct{})
-		entry.runningStopCh = stopCh
-		entry.mu.Unlock()
-		go func() {
-			ticker := time.NewTicker(runningRefreshInterval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-stopCh:
-					return
-				case <-ticker.C:
-					if !d.isRunning() || !entry.session.IsOpen() {
-						return
-					}
-					entry.mu.Lock()
-					bgIDs := map[string]struct{}{}
-					for id := range entry.runningSidebarIDs {
-						if id != entry.conversationID {
-							bgIDs[id] = struct{}{}
-						}
-					}
-					sbIDs := append([]string(nil), entry.lastSidebarIDs...)
-					mainSnap := entry.lastSnapshot
-					mainGen := entry.wasGenerating
-					entry.mu.Unlock()
-
-					if len(bgIDs) == 0 {
-						d.stopRunningTimer(entry)
-						return
-					}
-					if d.getConfig().Features.Sidebar && len(sbIDs) > 0 {
-						updated := d.sidebarCache.GetSummaries(sbIDs, bgIDs)
-						entry.mu.Lock()
-						entry.lastSidebarMap = updated
-						entry.mu.Unlock()
-						if mainSnap != nil {
-							d.pushUpdate(entry, *mainSnap, mainGen)
-						}
-					}
-				}
-			}
-		}()
-		return
-	}
-	if !hasBg && entry.runningStopCh != nil {
-		close(entry.runningStopCh)
-		entry.runningStopCh = nil
-	}
-	entry.mu.Unlock()
-}
-
-func (d *Daemon) stopRunningTimer(entry *targetEntry) {
-	entry.mu.Lock()
-	if entry.runningStopCh != nil {
-		close(entry.runningStopCh)
-		entry.runningStopCh = nil
-	}
-	entry.mu.Unlock()
 }
 
 type slotPayload struct {
@@ -927,13 +881,15 @@ type uiConfigPayload struct {
 }
 
 type updatePayload struct {
-	Telemetry            transcript.Telemetry                 `json:"telemetry"`
-	Slots                map[string]slotPayload               `json:"slots"`
-	Sidebar              map[string]transcript.SidebarSummary `json:"sidebar"`
-	HiddenProjectIDs     []string                             `json:"hiddenProjectIds"`
-	SideRunningParentIDs []string                             `json:"sideRunningParentIds"`
-	Config               uiConfigPayload                      `json:"config"`
-	IsGenerating         bool                                 `json:"isGenerating"`
+	Telemetry            transcript.Telemetry    `json:"telemetry"`
+	Slots                map[string]slotPayload  `json:"slots"`
+	HiddenProjectIDs     []string                `json:"hiddenProjectIds"`
+	SideHasParentIDs     []string                `json:"sideHasParentIds"`
+	SideRunningParentIDs []string                `json:"sideRunningParentIds"`
+	SwarmByParent        map[string]SwarmSummary `json:"swarmByParent"`
+	QuotaGroups          []QuotaGroup            `json:"quotaGroups,omitempty"`
+	Config               uiConfigPayload         `json:"config"`
+	IsGenerating         bool                    `json:"isGenerating"`
 }
 
 func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGenerating bool) {
@@ -943,7 +899,16 @@ func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGen
 	cfg := d.getConfig()
 
 	d.mu.Lock()
-	rpcSideParents := append([]string(nil), d.lastSideRunningParentIDs...)
+	rpcSideHas := append([]string(nil), d.lastSidebarActivity.SideHasParentIDs...)
+	rpcSideParents := append([]string(nil), d.lastSidebarActivity.SideRunningParentIDs...)
+	swarmCopy := make(map[string]SwarmSummary, len(d.lastSidebarActivity.SwarmByParent))
+	for k, v := range d.lastSidebarActivity.SwarmByParent {
+		swarmCopy[k] = v
+	}
+	var quotasCopy []QuotaGroup
+	if cfg.Features.TitlebarQuota && len(d.lastQuotaGroups) > 0 {
+		quotasCopy = append([]QuotaGroup(nil), d.lastQuotaGroups...)
+	}
 	d.mu.Unlock()
 
 	entry.mu.Lock()
@@ -958,23 +923,35 @@ func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGen
 			}
 		}
 	}
-	sb := entry.lastSidebarMap
-	if sb == nil {
-		sb = map[string]transcript.SidebarSummary{}
-	}
 	hidden := entry.lastHiddenProjectIDs
 	if hidden == nil {
 		hidden = []string{}
+	}
+	sideHasSet := map[string]struct{}{}
+	for _, pid := range rpcSideHas {
+		if pid != "" {
+			sideHasSet[pid] = struct{}{}
+		}
+	}
+	if entry.domSideHasParentID != "" {
+		sideHasSet[entry.domSideHasParentID] = struct{}{}
 	}
 	sideRunningSet := map[string]struct{}{}
 	for _, pid := range rpcSideParents {
 		if pid != "" {
 			sideRunningSet[pid] = struct{}{}
+			sideHasSet[pid] = struct{}{}
 		}
 	}
 	if entry.domSideRunningParentID != "" {
 		sideRunningSet[entry.domSideRunningParentID] = struct{}{}
+		sideHasSet[entry.domSideRunningParentID] = struct{}{}
 	}
+	sideHas := make([]string, 0, len(sideHasSet))
+	for pid := range sideHasSet {
+		sideHas = append(sideHas, pid)
+	}
+	sort.Strings(sideHas)
 	sideRunning := make([]string, 0, len(sideRunningSet))
 	for pid := range sideRunningSet {
 		sideRunning = append(sideRunning, pid)
@@ -983,9 +960,11 @@ func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGen
 	payload := updatePayload{
 		Telemetry:            snap,
 		Slots:                slots,
-		Sidebar:              sb,
 		HiddenProjectIDs:     hidden,
+		SideHasParentIDs:     sideHas,
 		SideRunningParentIDs: sideRunning,
+		SwarmByParent:        swarmCopy,
+		QuotaGroups:          quotasCopy,
 		Config: uiConfigPayload{
 			Features:       cfg.Features,
 			GlowMode:       cfg.GlowMode,
@@ -1033,7 +1012,6 @@ func (d *Daemon) reloadConfigIfChanged() {
 	}
 	d.mu.Unlock()
 
-	d.sidebarCache.UpdateConfig(newCfg)
 	for _, entry := range entries {
 		entry.watcher.UpdateConfig(newCfg)
 		entry.mu.Lock()
@@ -1153,17 +1131,4 @@ func (d *Daemon) handleFetchPaused(session cdp.Session, rawParams json.RawMessag
 	}
 
 	_, _ = session.Send("Fetch.continueResponse", map[string]any{"requestId": params.RequestID}, 0)
-}
-
-func containsStr(list []string, target string) bool {
-	for _, s := range list {
-		if s == target {
-			return true
-		}
-	}
-	return false
-}
-
-func round1(v float64) float64 {
-	return float64(int(v*10+0.5)) / 10.0
 }

@@ -6,10 +6,10 @@ Ultra-light pure-Go Antigravity plugin & sidecar (~9–10 MB RSS, ~0% idle CPU, 
 
 - **Composer Context & Cache Hit Rate**: Displays `% used`, token count (`190k / 512k`), color-coded progress ring (green → yellow → orange → red), compaction count badge (`Nx`), `XX.XX%` prompt cache hit rate, `tok/s` output speed, and a full breakdown popover on hover. Syncs directly with Antigravity's live `contextWindowUsage` while updating via Linux `inotify` for instant feedback.
 - **Side Chat (`/btw`) Support**: Tracks both the main composer and open Side Chat panes independently.
-- **Sidebar Telemetry & Running Indicators**:
-  - Compact per-session `%` ring and compaction count badge backed by an incremental disk cache (`~/.config/agy-composer/sidebar-cache.json`).
-  - Red pin icons on pinned rows.
-  - Rotating warm aurora border (`1.4s`) when a main session is running, and cool cyan→blue→indigo aurora border + pulsing cyan dot when a Side Chat is running (even after switching to another session).
+- **Sidebar Status & Running Indicators**:
+  - Quick Pin / Unpin button on hover (inline Archive hidden, still available in `⋮`).
+  - Side Chat and Swarm bee indicators (static when present, pulsing + worker count when actively running).
+  - Rotating aurora borders (`1.4s`): warm rainbow when a main session is running, honey-amber when Swarm workers are running, and cool cyan→blue→indigo when a Side Chat is running.
 - **Sidebar Improvements**:
   - Pinned sessions do not consume the 6-session unpinned Show Less quota.
   - Auto-hide missing local project groups (`hideMissingProjects`).
@@ -58,6 +58,7 @@ agy-composer config features.sidebar false
 agy-composer config features.pinnedQuota false
 agy-composer config features.hideMissingProjects false
 agy-composer config features.standaloneShowMore false
+agy-composer config features.codeBlock false
 agy-composer config glowMode active        # always | active | off
 agy-composer config showExactOnBar true    # compact vs exact numbers
 agy-composer config modelLimits.gemini-4-* 512000

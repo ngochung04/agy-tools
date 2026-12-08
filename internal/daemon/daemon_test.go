@@ -171,7 +171,6 @@ func TestDaemonEventDrivenBindingAndFetchPatch(t *testing.T) {
 		ConversationID: convA,
 		ModelLabel:     "Gemini 4 Neon High",
 		Mounted:        true,
-		SidebarIDs:     []string{convA, convB},
 	}
 
 	var sess *mockSession
@@ -340,5 +339,116 @@ func TestParseRunningSideParentIDs(t *testing.T) {
 	got := parseRunningSideParentIDs(raw, "")
 	if len(got) != 2 || got[0] != "parent-1" || got[1] != "parent-2" {
 		t.Fatalf("expected [parent-1 parent-2], got %v", got)
+	}
+}
+
+func TestParseSidebarActivitySideAndSwarm(t *testing.T) {
+	raw := []byte(`{
+		"trajectorySummaries": {
+			"p-side-idle": {
+				"status": "CASCADE_RUN_STATUS_IDLE",
+				"annotations": { "sideQuestionCascadeIds": ["sq-idle"] }
+			},
+			"sq-idle": {
+				"status": "CASCADE_RUN_STATUS_IDLE",
+				"trajectoryType": "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
+			},
+			"p-swarm-run": {
+				"status": "CASCADE_RUN_STATUS_IDLE"
+			},
+			"w-1": {
+				"status": "CASCADE_RUN_STATUS_RUNNING",
+				"trajectoryMetadata": {
+					"parentConversationId": "p-swarm-run",
+					"rootConversationId": "p-swarm-run",
+					"subagentSpec": { "typeName": "worker", "role": "Swarm Worker (be-worker)" }
+				}
+			},
+			"w-2": {
+				"status": "CASCADE_RUN_STATUS_IDLE",
+				"notFullyIdle": true,
+				"trajectoryMetadata": {
+					"parentConversationId": "w-1",
+					"rootConversationId": "p-swarm-run",
+					"subagentSpec": { "typeName": "worker", "role": "Swarm Worker (helper)" }
+				}
+			},
+			"w-3": {
+				"status": "CASCADE_RUN_STATUS_IDLE",
+				"killed": true,
+				"trajectoryMetadata": {
+					"parentConversationId": "p-swarm-run",
+					"rootConversationId": "p-swarm-run",
+					"subagentSpec": { "typeName": "worker", "role": "Swarm Worker (done)" }
+				}
+			},
+			"p-swarm-idle": {
+				"status": "CASCADE_RUN_STATUS_IDLE"
+			},
+			"w-idle": {
+				"status": "CASCADE_RUN_STATUS_IDLE",
+				"killed": true,
+				"trajectoryMetadata": {
+					"parentConversationId": "p-swarm-idle",
+					"subagentSpec": { "typeName": "worker", "role": "Swarm Worker (verifier)" }
+				}
+			},
+			"p-regular-sub": {
+				"status": "CASCADE_RUN_STATUS_IDLE"
+			},
+			"sub-research": {
+				"status": "CASCADE_RUN_STATUS_RUNNING",
+				"trajectoryMetadata": {
+					"parentConversationId": "p-regular-sub",
+					"subagentSpec": { "typeName": "research", "role": "Codebase Researcher" }
+				}
+			}
+		}
+	}`)
+	act := parseSidebarActivity(raw, "")
+	if len(act.SideHasParentIDs) != 1 || act.SideHasParentIDs[0] != "p-side-idle" {
+		t.Fatalf("expected sideHas [p-side-idle], got %v", act.SideHasParentIDs)
+	}
+	if len(act.SideRunningParentIDs) != 0 {
+		t.Fatalf("expected no running side chats, got %v", act.SideRunningParentIDs)
+	}
+	if got := act.SwarmByParent["p-swarm-run"]; got != (SwarmSummary{Total: 3, Running: 2}) {
+		t.Fatalf("expected p-swarm-run {3 2}, got %+v", got)
+	}
+	if got := act.SwarmByParent["p-swarm-idle"]; got != (SwarmSummary{Total: 1, Running: 0}) {
+		t.Fatalf("expected p-swarm-idle {1 0}, got %+v", got)
+	}
+	if _, exists := act.SwarmByParent["p-regular-sub"]; exists {
+		t.Fatalf("regular research subagent should not appear in SwarmByParent: %+v", act.SwarmByParent)
+	}
+}
+
+func TestParseQuotaGroups(t *testing.T) {
+	raw := []byte(`{
+		"response": {
+			"groups": [
+				{
+					"displayName": "Gemini Models",
+					"description": "Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen",
+					"buckets": [
+						{ "window": "weekly", "remainingFraction": 0.802, "resetTime": "2026-12-13T03:00:18Z" },
+						{ "window": "5h", "remainingFraction": 0.86, "resetTime": "2026-12-08T06:04:38Z" }
+					]
+				}
+			]
+		}
+	}`)
+	groups, ok := parseQuotaGroups(raw)
+	if !ok || len(groups) != 1 || len(groups[0].Buckets) != 2 {
+		t.Fatalf("expected 1 group with 2 buckets, got ok=%v groups=%+v", ok, groups)
+	}
+	if groups[0].Buckets[0].Window != "weekly" || *groups[0].Buckets[0].RemainingFraction != 0.802 {
+		t.Fatalf("unexpected weekly bucket: %+v", groups[0].Buckets[0])
+	}
+	if groups[0].Buckets[1].Window != "5h" || *groups[0].Buckets[1].RemainingFraction != 0.86 {
+		t.Fatalf("unexpected 5h bucket: %+v", groups[0].Buckets[1])
+	}
+	if _, ok := parseQuotaGroups([]byte(`not json`)); ok {
+		t.Fatalf("expected invalid json to return ok=false")
 	}
 }

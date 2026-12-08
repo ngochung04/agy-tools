@@ -60,60 +60,6 @@ func TestStreamingParserLargeLinesAndCompactions(t *testing.T) {
 	}
 }
 
-func TestSidebarSummaryCachePersistenceAndIdleSkip(t *testing.T) {
-	brainDir := t.TempDir()
-	id1 := "11111111-1111-1111-1111-111111111111"
-	id2 := "22222222-2222-2222-2222-222222222222"
-	f1 := writeTranscript(t, brainDir, id1, []string{
-		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-high","input_tokens":6000,"cache_read_tokens":250000,"output_tokens":50}`,
-		`{"step_index":2,"type":"CHECKPOINT","status":"DONE"}`,
-	})
-
-	cachePath := filepath.Join(brainDir, "sidebar-cache.json")
-	cache := NewSidebarSummaryCache(brainDir, config.DefaultConfig(), cachePath, 500)
-	s1 := cache.GetSummaries([]string{id1, "../bad"}, nil)
-	if s1[id1].Percent != 50 || s1[id1].CompactionCount != 1 {
-		t.Fatalf("unexpected initial summary: %+v", s1)
-	}
-
-	// Append to file1; idle GetSummaries without refreshIDs must NOT touch disk
-	f, err := os.OpenFile(f1, os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = f.WriteString(`{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-high","input_tokens":460800,"output_tokens":80}` + "\n")
-	_ = f.Close()
-
-	sIdle := cache.GetSummaries([]string{id1}, nil)
-	if sIdle[id1].Percent != 50 {
-		t.Fatalf("expected idle cache hit 50, got %+v", sIdle[id1])
-	}
-
-	// Explicit refreshID picks up append
-	sRef := cache.GetSummaries([]string{id1}, map[string]struct{}{id1: {}})
-	if sRef[id1].Percent != 90 || sRef[id1].Level != "critical" {
-		t.Fatalf("expected refreshed 90 critical, got %+v", sRef[id1])
-	}
-
-	// SetFromTelemetry updates directly & persists across restart without brainDir
-	m := "gemini-4-neon-high"
-	cache.SetFromTelemetry(id2, Telemetry{
-		Model:           &m,
-		Limit:           512_000,
-		InputTokens:     128_000,
-		CompactionCount: 2,
-		HasData:         true,
-	})
-	cache.Close()
-
-	reloaded := NewSidebarSummaryCache(filepath.Join(brainDir, "nonexistent"), config.DefaultConfig(), cachePath, 500)
-	defer reloaded.Close()
-	sRel := reloaded.GetSummaries([]string{id1, id2}, nil)
-	if sRel[id1].Percent != 90 || sRel[id2].Percent != 25 || sRel[id2].CompactionCount != 2 {
-		t.Fatalf("reloaded cache mismatch: %+v", sRel)
-	}
-}
-
 func TestAppContextUsageOverridesBuiltinLimitAndTokens(t *testing.T) {
 	st := State{
 		ConversationID:  "conv-app",
