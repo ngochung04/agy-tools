@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -155,6 +156,8 @@ func New(opts Options) *Daemon {
 	}
 
 	cfg := config.Load(cfgDir)
+	eng := companions.NewEngine(nil)
+	eng.SetUsagePath(filepath.Join(cfgDir, "companions-usage.json"))
 	return &Daemon{
 		configDir:       cfgDir,
 		brainDir:        brainDir,
@@ -166,7 +169,7 @@ func New(opts Options) *Daemon {
 		discoverTargets: discFn,
 		createSession:   sessFn,
 		injectionScript: script,
-		chatter:         companions.NewEngine(nil),
+		chatter:         eng,
 		cfg:             cfg,
 		targets:         map[string]*targetEntry{},
 		attaching:       map[string]struct{}{},
@@ -589,12 +592,20 @@ func (d *Daemon) attachTarget(target cdp.Target) {
 			switch {
 			case strings.HasPrefix(p.Payload, "companions:chat:"):
 				go d.handleCompanionChat(entry, strings.TrimPrefix(p.Payload, "companions:chat:"))
+			case strings.HasPrefix(p.Payload, "companions:decide:"):
+				go d.handleCompanionDecide(entry, strings.TrimPrefix(p.Payload, "companions:decide:"))
 			case strings.HasPrefix(p.Payload, "companions:save:"):
 				go d.handleCompanionSave(entry, strings.TrimPrefix(p.Payload, "companions:save:"))
 			case p.Payload == "companions:test":
 				go d.handleCompanionTest(entry, "")
 			case strings.HasPrefix(p.Payload, "companions:test:"):
 				go d.handleCompanionTest(entry, strings.TrimPrefix(p.Payload, "companions:test:"))
+			case p.Payload == "companions:test-decision":
+				go d.handleCompanionTestDecision(entry, "")
+			case strings.HasPrefix(p.Payload, "companions:test-decision:"):
+				go d.handleCompanionTestDecision(entry, strings.TrimPrefix(p.Payload, "companions:test-decision:"))
+			case p.Payload == "companions:reset-usage":
+				go d.handleCompanionResetUsage(entry)
 			default:
 				go d.syncTarget(entry)
 			}
@@ -891,30 +902,50 @@ type slotPayload struct {
 }
 
 type uiCompanionConfig struct {
-	DayNightMode    string  `json:"dayNightMode"`
-	IdleMinutes     float64 `json:"idleMinutes"`
-	ChatEnabled     bool    `json:"chatEnabled"`
-	ChatIntervalSec int     `json:"chatIntervalSec"`
-	Language        string  `json:"language"`
-	Provider        string  `json:"provider"`
-	BaseURL         string  `json:"baseUrl"`
-	Model           string  `json:"model"`
-	HasAPIKey       bool    `json:"hasApiKey"`
-	LLMConfigured   bool    `json:"llmConfigured"`
+	DayNightMode     string  `json:"dayNightMode"`
+	IdleMinutes      float64 `json:"idleMinutes"`
+	ChatEnabled      bool    `json:"chatEnabled"`
+	ChatIntervalSec  int     `json:"chatIntervalSec"`
+	Language         string  `json:"language"`
+	DecisionEnabled  bool    `json:"decisionEnabled"`
+	DecisionModel    string  `json:"decisionModel"`
+	HasDecisionKey   bool    `json:"hasDecisionKey"`
+	DecisionKeyCount int     `json:"decisionKeyCount"`
+	Provider         string  `json:"provider"`
+	BaseURL          string  `json:"baseUrl"`
+	Model            string  `json:"model"`
+	HasAPIKey        bool                    `json:"hasApiKey"`
+	APIKeyCount      int                     `json:"apiKeyCount"`
+	MaskedAPIKeys    []string                `json:"maskedApiKeys,omitempty"`
+	LLMConfigured    bool                    `json:"llmConfigured"`
+	Usage            companions.UsageSnapshot `json:"usage"`
 }
 
-func buildUICompanionConfig(c config.CompanionConfig) uiCompanionConfig {
+func (d *Daemon) buildUICompanionConfig(c config.CompanionConfig) uiCompanionConfig {
+	apiKeys := companions.ResolveAPIKeys(c.LLM)
+	decKeys := companions.ResolveDecisionAPIKeys(c)
+	var usage companions.UsageSnapshot
+	if d.chatter != nil {
+		usage = d.chatter.UsageSnapshot(c)
+	}
 	return uiCompanionConfig{
-		DayNightMode:    c.DayNightMode,
-		IdleMinutes:     c.IdleMinutes,
-		ChatEnabled:     c.ChatEnabled,
-		ChatIntervalSec: c.ChatIntervalSec,
-		Language:        c.Language,
-		Provider:        c.LLM.Provider,
-		BaseURL:         c.LLM.BaseURL,
-		Model:           c.LLM.Model,
-		HasAPIKey:       companions.ResolveAPIKey(c.LLM) != "",
-		LLMConfigured:   companions.IsLLMConfigured(c.LLM),
+		DayNightMode:     c.DayNightMode,
+		IdleMinutes:      c.IdleMinutes,
+		ChatEnabled:      c.ChatEnabled,
+		ChatIntervalSec:  c.ChatIntervalSec,
+		Language:         c.Language,
+		DecisionEnabled:  c.DecisionEnabled,
+		DecisionModel:    c.DecisionModel,
+		HasDecisionKey:   len(decKeys) > 0,
+		DecisionKeyCount: len(decKeys),
+		Provider:         c.LLM.Provider,
+		BaseURL:          c.LLM.BaseURL,
+		Model:            c.LLM.Model,
+		HasAPIKey:        len(apiKeys) > 0,
+		APIKeyCount:      len(apiKeys),
+		MaskedAPIKeys:    companions.MaskAPIKeys(apiKeys),
+		LLMConfigured:    companions.IsLLMConfigured(c.LLM),
+		Usage:            usage,
 	}
 }
 
@@ -1014,7 +1045,7 @@ func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGen
 			Features:       cfg.Features,
 			GlowMode:       cfg.GlowMode,
 			ShowExactOnBar: cfg.ShowExactOnBar,
-			Companions:     buildUICompanionConfig(cfg.Companions),
+			Companions:     d.buildUICompanionConfig(cfg.Companions),
 		},
 		IsGenerating: isGenerating,
 	}
@@ -1039,14 +1070,20 @@ type companionSavePatch struct {
 	DayNightMode    *string  `json:"dayNightMode,omitempty"`
 	IdleMinutes     *float64 `json:"idleMinutes,omitempty"`
 	ChatEnabled     *bool    `json:"chatEnabled,omitempty"`
-	ChatIntervalSec *int     `json:"chatIntervalSec,omitempty"`
-	Language        *string  `json:"language,omitempty"`
-	LLM             *struct {
-		Provider    *string `json:"provider,omitempty"`
-		BaseURL     *string `json:"baseUrl,omitempty"`
-		Model       *string `json:"model,omitempty"`
-		APIKey      *string `json:"apiKey,omitempty"`
-		ClearAPIKey bool    `json:"clearApiKey,omitempty"`
+	ChatIntervalSec  *int    `json:"chatIntervalSec,omitempty"`
+	Language         *string `json:"language,omitempty"`
+	DecisionEnabled  *bool   `json:"decisionEnabled,omitempty"`
+	DecisionModel    *string `json:"decisionModel,omitempty"`
+	DecisionAPIKey   *string `json:"decisionApiKey,omitempty"`
+	ClearDecisionKey bool    `json:"clearDecisionKey,omitempty"`
+	LLM              *struct {
+		Provider         *string `json:"provider,omitempty"`
+		BaseURL          *string `json:"baseUrl,omitempty"`
+		Model            *string `json:"model,omitempty"`
+		APIKey           *string `json:"apiKey,omitempty"`
+		AppendAPIKeys    bool    `json:"appendApiKeys,omitempty"`
+		RemoveKeyIndices []int   `json:"removeKeyIndices,omitempty"`
+		ClearAPIKey      bool    `json:"clearApiKey,omitempty"`
 	} `json:"llm,omitempty"`
 }
 
@@ -1065,6 +1102,7 @@ func (d *Daemon) handleCompanionChat(entry *targetEntry, raw string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	res := d.chatter.Generate(ctx, cfg.Companions, req, false)
+	d.pushCompanionUsage(entry, cfg.Companions)
 	if len(res.Lines) == 0 || !entry.session.IsOpen() {
 		return
 	}
@@ -1100,6 +1138,23 @@ func applyCompanionPatch(cfg config.Config, patch companionSavePatch) config.Con
 			cfg.Companions.Language = v
 		}
 	}
+	if patch.DecisionEnabled != nil {
+		cfg.Companions.DecisionEnabled = *patch.DecisionEnabled
+	}
+	if patch.DecisionModel != nil {
+		if m := strings.TrimSpace(*patch.DecisionModel); m != "" {
+			cfg.Companions.DecisionModel = m
+		} else {
+			cfg.Companions.DecisionModel = "gemini-decision-1"
+		}
+	}
+	if patch.ClearDecisionKey {
+		cfg.Companions.DecisionAPIKey = ""
+	} else if patch.DecisionAPIKey != nil {
+		if k := strings.TrimSpace(*patch.DecisionAPIKey); k != "" {
+			cfg.Companions.DecisionAPIKey = k
+		}
+	}
 	if patch.LLM != nil {
 		if patch.LLM.Provider != nil {
 			v := strings.ToLower(strings.TrimSpace(*patch.LLM.Provider))
@@ -1118,9 +1173,18 @@ func applyCompanionPatch(cfg config.Config, patch companionSavePatch) config.Con
 		}
 		if patch.LLM.ClearAPIKey {
 			cfg.Companions.LLM.APIKey = ""
-		} else if patch.LLM.APIKey != nil {
-			if k := strings.TrimSpace(*patch.LLM.APIKey); k != "" {
-				cfg.Companions.LLM.APIKey = k
+		} else {
+			if len(patch.LLM.RemoveKeyIndices) > 0 {
+				cfg.Companions.LLM.APIKey = companions.RemoveAPIKeyAt(cfg.Companions.LLM.APIKey, patch.LLM.RemoveKeyIndices)
+			}
+			if patch.LLM.APIKey != nil {
+				if k := strings.TrimSpace(*patch.LLM.APIKey); k != "" {
+					if patch.LLM.AppendAPIKeys {
+						cfg.Companions.LLM.APIKey = companions.MergeAPIKeys(cfg.Companions.LLM.APIKey, k)
+					} else {
+						cfg.Companions.LLM.APIKey = k
+					}
+				}
 			}
 		}
 	}
@@ -1141,6 +1205,7 @@ func (d *Daemon) handleCompanionTest(entry *targetEntry, rawPatch string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	res := d.chatter.TestLLM(ctx, cfg.Companions)
+	d.pushCompanionUsage(entry, cfg.Companions)
 	if !entry.session.IsOpen() {
 		return
 	}
@@ -1156,6 +1221,90 @@ func (d *Daemon) handleCompanionTest(entry *targetEntry, rawPatch string) {
 		if lb, err := json.Marshal(res.Lines); err == nil {
 			_, _ = entry.session.Evaluate("window.__agyComposer?.pushCompanionChat("+string(lb)+")", false)
 		}
+	}
+}
+
+func (d *Daemon) handleCompanionDecide(entry *targetEntry, raw string) {
+	if !entry.session.IsOpen() || d.chatter == nil {
+		return
+	}
+	cfg := d.getConfig()
+	if !cfg.Features.PixelCompanions || !cfg.Companions.DecisionEnabled {
+		return
+	}
+	var req companions.DecisionRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	plan := d.chatter.Decide(ctx, cfg.Companions, req, false)
+	d.pushCompanionUsage(entry, cfg.Companions)
+	if plan.Err != "" || plan.Source == "skipped" || !entry.session.IsOpen() {
+		return
+	}
+	if b, err := json.Marshal(plan); err == nil {
+		_, _ = entry.session.Evaluate("window.__agyComposer?.applyCompanionDecision("+string(b)+")", false)
+	}
+}
+
+func (d *Daemon) handleCompanionTestDecision(entry *targetEntry, rawPatch string) {
+	if !entry.session.IsOpen() || d.chatter == nil {
+		return
+	}
+	cfg := d.getConfig()
+	if strings.TrimSpace(rawPatch) != "" {
+		var patch companionSavePatch
+		if err := json.Unmarshal([]byte(rawPatch), &patch); err == nil {
+			cfg = applyCompanionPatch(cfg, patch)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	plan := d.chatter.TestDecision(ctx, cfg.Companions)
+	d.pushCompanionUsage(entry, cfg.Companions)
+	if !entry.session.IsOpen() {
+		return
+	}
+	status := map[string]any{
+		"ok":     plan.Err == "",
+		"source": plan.Source,
+		"error":  plan.Err,
+	}
+	if b, err := json.Marshal(status); err == nil {
+		_, _ = entry.session.Evaluate("window.__agyComposer?.onCompanionTestResult("+string(b)+")", false)
+	}
+	if plan.Err == "" {
+		if pb, err := json.Marshal(plan); err == nil {
+			_, _ = entry.session.Evaluate("window.__agyComposer?.applyCompanionDecision("+string(pb)+")", false)
+		}
+	}
+}
+
+func (d *Daemon) pushCompanionUsage(entry *targetEntry, cfg config.CompanionConfig) {
+	if !entry.session.IsOpen() || d.chatter == nil {
+		return
+	}
+	snap := d.chatter.UsageSnapshot(cfg)
+	if b, err := json.Marshal(snap); err == nil {
+		_, _ = entry.session.Evaluate("window.__agyComposer?.updateCompanionUsage("+string(b)+")", false)
+	}
+}
+
+func (d *Daemon) handleCompanionResetUsage(entry *targetEntry) {
+	if d.chatter == nil {
+		return
+	}
+	d.chatter.ResetUsage()
+	cfg := d.getConfig()
+	d.mu.Lock()
+	entries := make([]*targetEntry, 0, len(d.targets))
+	for _, e := range d.targets {
+		entries = append(entries, e)
+	}
+	d.mu.Unlock()
+	for _, te := range entries {
+		d.pushCompanionUsage(te, cfg.Companions)
 	}
 }
 

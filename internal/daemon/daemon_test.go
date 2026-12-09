@@ -591,4 +591,48 @@ func TestCompanionBindingRoutesSaveChatAndTestWithoutLeakingAPIKey(t *testing.T)
 	if afterTest.Companions.LLM.Provider != "" {
 		t.Fatalf("companions:test:<json> must not mutate persisted config.json, got provider=%q", afterTest.Companions.LLM.Provider)
 	}
+
+	// 7. Decision Brain test with candidate patch does not mutate config.json and reports via onCompanionTestResult
+	c7 := evalCount()
+	sess.emit("Runtime.bindingCalled", map[string]string{
+		"name":    "__agyNotify",
+		"payload": `companions:test-decision:{"decisionEnabled":true,"decisionApiKey":""}`,
+	})
+	if !waitEvalSince(c7, "onCompanionTestResult(") {
+		t.Fatalf("expected onCompanionTestResult for companions:test-decision")
+	}
+	afterDecTest := config.Load(cfgDir)
+	if afterDecTest.Companions.DecisionEnabled {
+		t.Fatalf("companions:test-decision must not mutate persisted config.json")
+	}
+
+	// 8. Append new keys without wiping existing ones, skip duplicates, and remove by index.
+	c8 := evalCount()
+	sess.emit("Runtime.bindingCalled", map[string]string{
+		"name":    "__agyNotify",
+		"payload": `companions:save:{"llm":{"provider":"gemini","apiKey":"AIzaSyKeyOne1111\nAIzaSyKeyTwo2222","appendApiKeys":true}}`,
+	})
+	if !waitEvalSince(c8, `"apiKeyCount":2`) {
+		t.Fatalf("expected apiKeyCount:2 after initial append")
+	}
+	c9 := evalCount()
+	sess.emit("Runtime.bindingCalled", map[string]string{
+		"name":    "__agyNotify",
+		"payload": `companions:save:{"llm":{"provider":"gemini","apiKey":"AIzaSyKeyTwo2222, AIzaSyKeyThr3333","appendApiKeys":true}}`,
+	})
+	if !waitEvalSince(c9, `"apiKeyCount":3`) {
+		t.Fatalf("expected apiKeyCount:3 after deduped append")
+	}
+	c10 := evalCount()
+	sess.emit("Runtime.bindingCalled", map[string]string{
+		"name":    "__agyNotify",
+		"payload": `companions:save:{"llm":{"provider":"gemini","removeKeyIndices":[1],"appendApiKeys":true}}`,
+	})
+	if !waitEvalSince(c10, `"apiKeyCount":2`) {
+		t.Fatalf("expected apiKeyCount:2 after removing index 1")
+	}
+	afterRm := config.Load(cfgDir)
+	if afterRm.Companions.LLM.APIKey != "AIzaSyKeyOne1111\nAIzaSyKeyThr3333" {
+		t.Fatalf("unexpected keys after append+remove: %q", afterRm.Companions.LLM.APIKey)
+	}
 }

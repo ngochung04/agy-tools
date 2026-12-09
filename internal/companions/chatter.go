@@ -55,12 +55,16 @@ type ChatResult struct {
 type Engine struct {
 	client   *http.Client
 	fallback *fallbackPicker
+	keys     *keyRotator
+	usage    *usageTracker
 	nowFn    func() time.Time
 
-	mu          sync.Mutex
-	inFlight    bool
-	lastChatAt  time.Time
-	lastEventAt time.Time
+	mu               sync.Mutex
+	inFlight         bool
+	lastChatAt       time.Time
+	lastEventAt      time.Time
+	decisionInFlight bool
+	lastDecisionAt   time.Time
 }
 
 func NewEngine(client *http.Client) *Engine {
@@ -70,7 +74,32 @@ func NewEngine(client *http.Client) *Engine {
 	return &Engine{
 		client:   client,
 		fallback: newFallbackPicker(),
+		keys:     newKeyRotator(),
+		usage:    newUsageTracker("", time.Now),
 		nowFn:    time.Now,
+	}
+}
+
+func (e *Engine) SetUsagePath(path string) {
+	if e.usage != nil {
+		e.usage.setPath(path)
+	}
+}
+
+func (e *Engine) UsageSnapshot(cfg config.CompanionConfig) UsageSnapshot {
+	if e.usage == nil {
+		return UsageSnapshot{}
+	}
+	keys := ResolveAPIKeys(cfg.LLM)
+	if len(keys) == 0 {
+		keys = ResolveDecisionAPIKeys(cfg)
+	}
+	return e.usage.snapshot(keys, e.keys)
+}
+
+func (e *Engine) ResetUsage() {
+	if e.usage != nil {
+		e.usage.reset()
 	}
 }
 
@@ -297,42 +326,68 @@ func (e *Engine) callOpenAI(ctx context.Context, llm config.CompanionLLMConfig, 
 		return nil, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if key := ResolveAPIKey(llm); key != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+key)
+	keys := e.keys.orderedCandidates("openai", ResolveAPIKeys(llm), e.nowFn())
+	if len(keys) == 0 {
+		keys = []string{""} // local Ollama/LM Studio without auth key
 	}
 
-	resp, err := e.client.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateRunes(strings.TrimSpace(string(respBytes)), 120))
-	}
+	var lastErr error
+	for _, key := range keys {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if key != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+key)
+		}
 
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
+		resp, err := e.client.Do(httpReq)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateRunes(strings.TrimSpace(string(respBytes)), 120))
+			if e.usage != nil && key != "" {
+				e.usage.record("chat", model, key, 0, 0, true)
+			}
+			if isRetryableKeyStatus(resp.StatusCode) && key != "" {
+				e.keys.markFailure(key, resp.StatusCode, e.nowFn())
+				continue
+			}
+			return nil, lastErr
+		}
+
+		var parsed struct {
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+			Usage struct {
+				PromptTokens     int64 `json:"prompt_tokens"`
+				CompletionTokens int64 `json:"completion_tokens"`
+			} `json:"usage"`
+		}
+		if err := json.Unmarshal(respBytes, &parsed); err != nil {
+			return nil, fmt.Errorf("invalid OpenAI response JSON: %w", err)
+		}
+		if len(parsed.Choices) == 0 {
+			return nil, fmt.Errorf("empty OpenAI choices")
+		}
+		if e.usage != nil {
+			e.usage.record("chat", model, key, parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, false)
+		}
+		return parseAndSanitizeLines(parsed.Choices[0].Message.Content)
 	}
-	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return nil, fmt.Errorf("invalid OpenAI response JSON: %w", err)
-	}
-	if len(parsed.Choices) == 0 {
-		return nil, fmt.Errorf("empty OpenAI choices")
-	}
-	return parseAndSanitizeLines(parsed.Choices[0].Message.Content)
+	return nil, lastErr
 }
 
 func (e *Engine) callGemini(ctx context.Context, llm config.CompanionLLMConfig, req ChatRequest, lang string) ([]ChatLine, error) {
@@ -344,10 +399,11 @@ func (e *Engine) callGemini(ctx context.Context, llm config.CompanionLLMConfig, 
 	if model == "" {
 		model = defaultGeminiModel
 	}
-	key := ResolveAPIKey(llm)
-	if key == "" {
+	allKeys := ResolveAPIKeys(llm)
+	if len(allKeys) == 0 {
 		return nil, fmt.Errorf("missing Gemini API key")
 	}
+	keys := e.keys.orderedCandidates("gemini", allKeys, e.nowFn())
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent", baseURL, model)
 
 	sysPrompt, userPrompt := buildPrompts(req, lang)
@@ -372,53 +428,76 @@ func (e *Engine) callGemini(ctx context.Context, llm config.CompanionLLMConfig, 
 		return nil, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-goog-api-key", key)
+	var lastErr error
+	for _, key := range keys {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("x-goog-api-key", key)
 
-	resp, err := e.client.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateRunes(strings.TrimSpace(string(respBytes)), 120))
-	}
-
-	var parsed struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text    string `json:"text"`
-					Thought bool   `json:"thought"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
-	}
-	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return nil, fmt.Errorf("invalid Gemini response JSON: %w", err)
-	}
-	if len(parsed.Candidates) == 0 || len(parsed.Candidates[0].Content.Parts) == 0 {
-		return nil, fmt.Errorf("empty Gemini candidates")
-	}
-	var textParts []string
-	for _, pt := range parsed.Candidates[0].Content.Parts {
-		if pt.Thought || strings.TrimSpace(pt.Text) == "" {
+		resp, err := e.client.Do(httpReq)
+		if err != nil {
+			lastErr = err
 			continue
 		}
-		textParts = append(textParts, pt.Text)
+		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateRunes(strings.TrimSpace(string(respBytes)), 120))
+			if e.usage != nil {
+				e.usage.record("chat", model, key, 0, 0, true)
+			}
+			if isRetryableKeyStatus(resp.StatusCode) {
+				e.keys.markFailure(key, resp.StatusCode, e.nowFn())
+				continue
+			}
+			return nil, lastErr
+		}
+
+		var parsed struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						Text    string `json:"text"`
+						Thought bool   `json:"thought"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+			UsageMetadata struct {
+				PromptTokenCount     int64 `json:"promptTokenCount"`
+				CandidatesTokenCount int64 `json:"candidatesTokenCount"`
+				ThoughtsTokenCount   int64 `json:"thoughtsTokenCount"`
+			} `json:"usageMetadata"`
+		}
+		if err := json.Unmarshal(respBytes, &parsed); err != nil {
+			return nil, fmt.Errorf("invalid Gemini response JSON: %w", err)
+		}
+		if len(parsed.Candidates) == 0 || len(parsed.Candidates[0].Content.Parts) == 0 {
+			return nil, fmt.Errorf("empty Gemini candidates")
+		}
+		if e.usage != nil {
+			outTok := parsed.UsageMetadata.CandidatesTokenCount + parsed.UsageMetadata.ThoughtsTokenCount
+			e.usage.record("chat", model, key, parsed.UsageMetadata.PromptTokenCount, outTok, false)
+		}
+		var textParts []string
+		for _, pt := range parsed.Candidates[0].Content.Parts {
+			if pt.Thought || strings.TrimSpace(pt.Text) == "" {
+				continue
+			}
+			textParts = append(textParts, pt.Text)
+		}
+		if len(textParts) == 0 {
+			textParts = append(textParts, parsed.Candidates[0].Content.Parts[0].Text)
+		}
+		return parseAndSanitizeLines(strings.Join(textParts, "\n"))
 	}
-	if len(textParts) == 0 {
-		textParts = append(textParts, parsed.Candidates[0].Content.Parts[0].Text)
-	}
-	return parseAndSanitizeLines(strings.Join(textParts, "\n"))
+	return nil, lastErr
 }
 
 func parseAndSanitizeLines(raw string) ([]ChatLine, error) {

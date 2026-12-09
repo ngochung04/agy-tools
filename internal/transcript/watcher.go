@@ -69,6 +69,8 @@ type State struct {
 	LastElapsedSec      *float64
 	HasData             bool
 	CompactionCount     int
+	LastStepKind        string
+	ErrorCount          int
 	PrevStepTsMs        *int64
 	PrevStepType        string
 	PendingPlanner      *PendingPlanner
@@ -92,6 +94,8 @@ type Telemetry struct {
 	LastElapsedSec      *float64 `json:"lastElapsedSec"`
 	Level               string   `json:"level"`
 	CompactionCount     int      `json:"compactionCount"`
+	LastStepKind        string   `json:"lastStepKind,omitempty"`
+	ErrorCount          int      `json:"errorCount,omitempty"`
 	HasData             bool     `json:"hasData"`
 	UpdatedAt           int64    `json:"updatedAt"`
 }
@@ -222,6 +226,16 @@ func applyStepMeta(state *State, obj *stepMeta, nowMs int64, liveStartMs *int64,
 
 	if isCheckpoint {
 		state.CompactionCount++
+		state.LastStepKind = "checkpoint"
+	} else if isPlanner {
+		state.LastStepKind = "planner"
+	} else if isAutoToolStep {
+		state.LastStepKind = "tool"
+	} else if stepType == "USER_INPUT" {
+		state.LastStepKind = "user"
+	}
+	if st := strings.ToUpper(strings.TrimSpace(obj.Status)); st == "ERROR" || st == "FAILED" {
+		state.ErrorCount++
 	}
 
 	// Historical duration: created_at is step start time, so planner duration = next tool start - planner start
@@ -494,6 +508,8 @@ func ComputeTelemetryWithApp(state State, uiModelLabel string, cfg config.Config
 		LastElapsedSec:      state.LastElapsedSec,
 		Level:               models.ThresholdLevel(percent, cfg.Thresholds.Warn, cfg.Thresholds.Critical),
 		CompactionCount:     state.CompactionCount,
+		LastStepKind:        state.LastStepKind,
+		ErrorCount:          state.ErrorCount,
 		HasData:             hasData,
 		UpdatedAt:           state.UpdatedAtMs,
 	}

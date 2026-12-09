@@ -36,6 +36,9 @@ type CompanionConfig struct {
 	ChatEnabled     bool               `json:"chatEnabled"`
 	ChatIntervalSec int                `json:"chatIntervalSec"`
 	Language        string             `json:"language"`
+	DecisionEnabled bool               `json:"decisionEnabled"`
+	DecisionModel   string             `json:"decisionModel"`
+	DecisionAPIKey  string             `json:"decisionApiKey,omitempty"`
 	LLM             CompanionLLMConfig `json:"llm"`
 }
 
@@ -84,6 +87,7 @@ func DefaultConfig() Config {
 			ChatEnabled:     true,
 			ChatIntervalSec: 45,
 			Language:        "vi",
+			DecisionModel:   "gemini-decision-1",
 			LLM:             CompanionLLMConfig{},
 		},
 	}
@@ -229,6 +233,24 @@ func Load(configDir string) Config {
 					cfg.Companions.Language = s
 				}
 			}
+			if v, ok := cm["decisionEnabled"]; ok {
+				var bv bool
+				if json.Unmarshal(v, &bv) == nil {
+					cfg.Companions.DecisionEnabled = bv
+				}
+			}
+			if v, ok := cm["decisionModel"]; ok {
+				var s string
+				if json.Unmarshal(v, &s) == nil && strings.TrimSpace(s) != "" {
+					cfg.Companions.DecisionModel = strings.TrimSpace(s)
+				}
+			}
+			if v, ok := cm["decisionApiKey"]; ok {
+				var s string
+				if json.Unmarshal(v, &s) == nil {
+					cfg.Companions.DecisionAPIKey = strings.TrimSpace(s)
+				}
+			}
 			if v, ok := cm["llm"]; ok {
 				var lm map[string]string
 				if json.Unmarshal(v, &lm) == nil {
@@ -277,6 +299,11 @@ func Save(cfg Config, configDir string) (Config, error) {
 	if cfg.Companions.LLM.Provider != "" && cfg.Companions.LLM.Provider != "openai" && cfg.Companions.LLM.Provider != "gemini" {
 		cfg.Companions.LLM.Provider = ""
 	}
+	cfg.Companions.DecisionModel = strings.TrimSpace(cfg.Companions.DecisionModel)
+	if cfg.Companions.DecisionModel == "" {
+		cfg.Companions.DecisionModel = "gemini-decision-1"
+	}
+	cfg.Companions.DecisionAPIKey = strings.TrimSpace(cfg.Companions.DecisionAPIKey)
 	cfg.Companions.LLM.BaseURL = strings.TrimSpace(cfg.Companions.LLM.BaseURL)
 	cfg.Companions.LLM.Model = strings.TrimSpace(cfg.Companions.LLM.Model)
 	cfg.Companions.LLM.APIKey = strings.TrimSpace(cfg.Companions.LLM.APIKey)
@@ -452,6 +479,20 @@ func SetKey(cfg *Config, dottedKey string, rawVal string) error {
 			return fmt.Errorf("companions.language must be vi or en; got %q", rawVal)
 		}
 		cfg.Companions.Language = v
+	case "companions.decisionEnabled":
+		v, err := parseBool(rawVal)
+		if err != nil {
+			return err
+		}
+		cfg.Companions.DecisionEnabled = v
+	case "companions.decisionModel":
+		v := strings.TrimSpace(rawVal)
+		if v == "" {
+			v = "gemini-decision-1"
+		}
+		cfg.Companions.DecisionModel = v
+	case "companions.decisionApiKey":
+		cfg.Companions.DecisionAPIKey = strings.TrimSpace(rawVal)
 	case "companions.llm.provider":
 		v := strings.ToLower(strings.TrimSpace(rawVal))
 		if v != "" && v != "openai" && v != "gemini" && v != "offline" {

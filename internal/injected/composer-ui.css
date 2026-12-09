@@ -14,19 +14,33 @@
   flex-shrink: 0;
 }
 
-.agy-composer-telemetry.agy-narrow {
+.agy-composer-telemetry.agy-compact {
   gap: 2px;
   font-size: 11.5px;
   margin-left: 2px;
 }
 
-.agy-composer-telemetry.agy-narrow .agy-pill {
+.agy-composer-telemetry.agy-compact .agy-pill {
   gap: 4px;
   padding: 0 6px;
 }
 
-.agy-composer-telemetry.agy-ultra-narrow .agy-cache-pill {
+.agy-composer-telemetry.agy-compact .agy-speed-pill {
   display: none !important;
+}
+
+.agy-composer-telemetry.agy-narrow .agy-cache-pill {
+  display: none !important;
+}
+
+.agy-composer-telemetry.agy-ultra-narrow .agy-ctx-text,
+.agy-composer-telemetry.agy-ultra-narrow .agy-compact-badge {
+  display: none !important;
+}
+
+.agy-composer-telemetry.agy-ultra-narrow .agy-pill {
+  padding: 0 4px;
+  gap: 0;
 }
 
 /* Collapse Antigravity's native bare ring icon cleanly when replaced by our Context pill */
@@ -1557,7 +1571,7 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   text-align: center;
   cursor: pointer;
   pointer-events: auto;
-  opacity: 0.25;
+  opacity: 0.28;
   transition: opacity 150ms ease, background-color 150ms ease;
   z-index: 42;
 }
@@ -1571,50 +1585,22 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   background: rgba(128, 128, 128, 0.2);
 }
 
-.agy-companions-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  margin-left: 2px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  font-size: 12.5px;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0.72;
-  transition: opacity 140ms ease, background-color 140ms ease, filter 140ms ease;
-}
-
-.agy-companions-trigger:hover {
-  opacity: 1;
-  background-color: var(--secondary, var(--agy-pill-hover, rgba(128, 128, 128, 0.14)));
-}
-
-.agy-companions-trigger[data-agy-companions-on="0"] {
-  opacity: 0.38;
-  filter: grayscale(1);
-}
-
 .agy-companions-settings-popover {
   position: fixed;
   z-index: 999998;
-  width: 296px;
-  padding: 12px;
-  border-radius: 12px;
+  width: 380px;
+  padding: 14px 16px;
+  border-radius: 14px;
   font-family: inherit;
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 12.5px;
+  line-height: 1.45;
   background: #181a20;
   color: #e2e8f0;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .agy-companions-settings-popover[data-agy-theme="light"] {
@@ -1665,10 +1651,10 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
 }
 
 .agy-cs-input {
-  width: 158px;
-  padding: 3px 6px;
-  border-radius: 6px;
-  font-size: 11.5px;
+  width: 196px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 12px;
   background: rgba(128, 128, 128, 0.14);
   color: inherit;
   border: 1px solid rgba(128, 128, 128, 0.26);
@@ -1722,16 +1708,60 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   gap: 6px;
 }
 
-.agy-cs-key-wrap {
+.agy-cs-key-section {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 158px;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.agy-cs-key-wrap .agy-cs-input {
+.agy-cs-saved-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.agy-cs-key-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  background: rgba(168, 85, 247, 0.14);
+  border: 1px solid rgba(168, 85, 247, 0.32);
+  color: inherit;
+}
+
+.agy-cs-key-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #f87171;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: width 120ms ease, opacity 120ms ease;
+}
+
+.agy-cs-key-pill:hover .agy-cs-key-remove {
+  width: 14px;
+  opacity: 1;
+}
+
+.agy-cs-key-textarea {
   width: 100%;
-  min-width: 0;
+  resize: vertical;
+  min-height: 58px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.35;
 }
 
 .agy-cs-status {
@@ -1778,4 +1808,99 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
 
 .agy-cs-btn-primary:hover {
   background: #6d28d9;
+}
+
+.agy-cs-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.agy-cs-tab {
+  flex: 1 1 0;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  background: rgba(128, 128, 128, 0.12);
+  color: inherit;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  opacity: 0.78;
+  transition: background-color 140ms ease, opacity 140ms ease, border-color 140ms ease;
+}
+
+.agy-cs-tab:hover {
+  opacity: 1;
+}
+
+.agy-cs-tab.is-active {
+  opacity: 1;
+  background: rgba(124, 58, 237, 0.22);
+  border-color: rgba(168, 85, 247, 0.55);
+}
+
+.agy-cs-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agy-cs-usage-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.agy-cs-usage-card {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(128, 128, 128, 0.1);
+  border: 1px solid rgba(128, 128, 128, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agy-cs-usage-card-title {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.agy-cs-usage-cost {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.agy-cs-usage-meta {
+  font-size: 11px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.agy-cs-usage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agy-cs-usage-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  opacity: 0.88;
+  font-variant-numeric: tabular-nums;
+}
+
+.agy-cs-usage-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(128, 128, 128, 0.18);
+}
+
+.agy-cs-usage-note {
+  font-size: 10.5px;
+  opacity: 0.65;
 }

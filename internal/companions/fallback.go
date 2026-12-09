@@ -164,6 +164,62 @@ var offlineBankVI = map[string][]scriptTemplate{
 			{Pet: "cat", Text: "Cũng tạm, nhưng chưa bằng áo choàng của mình."},
 		},
 	},
+	"compaction": {
+		{
+			{Pet: "cat", Text: "Vừa compact xong, nhẹ đầu hẳn ra!"},
+			{Pet: "shiba", Text: "Rộng chỗ rồi, chiến tiếp thôi nào!"},
+		},
+		{
+			{Pet: "frog", Text: "Dọn dẹp gọn gàng thế này mới dễ thở."},
+			{Pet: "bunny", Text: "Context sạch bong kin kít luôn~"},
+		},
+	},
+	"swarm_running": {
+		{
+			{Pet: "shiba", Text: "Đàn ong Swarm đang chạy song song kìa!"},
+			{Pet: "cat", Text: "Đông vui phết, nhưng tụi mình vẫn dễ thương nhất."},
+		},
+		{
+			{Pet: "owl", Text: "Nhiều worker cùng lúc quá, để mình quan sát phụ."},
+			{Pet: "bunny", Text: "Cố lên các bạn ong nhé!"},
+		},
+	},
+	"side_chat_running": {
+		{
+			{Pet: "owl", Text: "Đang mở cả Side Chat /btw nữa à? Đa nhiệm ghê!"},
+			{Pet: "shiba", Text: "Một tay hai việc, chất quá chủ nhân!"},
+		},
+	},
+	"quota_low": {
+		{
+			{Pet: "owl", Text: "Quota 5h sắp chạm đáy rồi kìa, cẩn thận nha!"},
+			{Pet: "cat", Text: "Tiết kiệm từng prompt thôi kẻo hết xăng."},
+		},
+	},
+	"model_switch": {
+		{
+			{Pet: "frog", Text: "Ủa vừa đổi sang model mới hả?"},
+			{Pet: "shiba", Text: "Thử xem model mới chạy bốc cỡ nào nào!"},
+		},
+	},
+	"speed_burst": {
+		{
+			{Pet: "shiba", Text: "Chạy trên 100 tok/s luôn! Vùuuuuu!"},
+			{Pet: "cat", Text: "Nhanh quá muốn bay cả áo choàng của mình."},
+		},
+	},
+	"tool_running": {
+		{
+			{Pet: "owl", Text: "Agent đang chạy tool rồi, để mình soi xem có gì."},
+			{Pet: "frog", Text: "Ngồi chờ tool chạy xong là chân ái."},
+		},
+	},
+	"step_error": {
+		{
+			{Pet: "bunny", Text: "Ơ có lỗi đỏ rồi... đừng lo, bình tĩnh sửa nha!"},
+			{Pet: "shiba", Text: "Không sao hết, fix một phát là xanh lại ngay!"},
+		},
+	},
 	"periodic": {
 		{
 			{Pet: "frog", Text: "Ngồi nhìn bạn gõ code mà buồn ngủ ghê..."},
@@ -334,6 +390,54 @@ var offlineBankEN = map[string][]scriptTemplate{
 		{
 			{Pet: "shiba", Text: "Whoa, do that trick again!"},
 			{Pet: "cat", Text: "Not bad—still not as flashy as my cape."},
+		},
+	},
+	"compaction": {
+		{
+			{Pet: "cat", Text: "Fresh compaction! So much breathing room now."},
+			{Pet: "shiba", Text: "Clean slate—let's keep rolling!"},
+		},
+	},
+	"swarm_running": {
+		{
+			{Pet: "shiba", Text: "Swarm workers are buzzing in parallel!"},
+			{Pet: "cat", Text: "Busy hive, though we're still the cutest team."},
+		},
+	},
+	"side_chat_running": {
+		{
+			{Pet: "owl", Text: "Running a Side Chat too? Peak multitasking."},
+			{Pet: "shiba", Text: "Two threads at once—impressive!"},
+		},
+	},
+	"quota_low": {
+		{
+			{Pet: "owl", Text: "Heads up—5h model quota is getting low!"},
+			{Pet: "cat", Text: "Make every prompt count."},
+		},
+	},
+	"model_switch": {
+		{
+			{Pet: "frog", Text: "Ooh, fresh model selected."},
+			{Pet: "shiba", Text: "Let's see how fast this one flies!"},
+		},
+	},
+	"speed_burst": {
+		{
+			{Pet: "shiba", Text: "Over 100 tok/s! Nyoooom!"},
+			{Pet: "cat", Text: "Careful, you'll blow my rainbow cape off!"},
+		},
+	},
+	"tool_running": {
+		{
+			{Pet: "owl", Text: "Agent's running a tool—watching through my scope."},
+			{Pet: "frog", Text: "Tool time is prime chill time."},
+		},
+	},
+	"step_error": {
+		{
+			{Pet: "bunny", Text: "Uh-oh, hit a snag—you've got this!"},
+			{Pet: "shiba", Text: "Shake it off, next run goes green!"},
 		},
 	},
 	"periodic": {

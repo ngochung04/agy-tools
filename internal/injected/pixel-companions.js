@@ -391,6 +391,15 @@
   let gearEl = null;
   let settingsPopoverEl = null;
   let settingsStatusEl = null;
+  let usagePanelEl = null;
+  let usageSnapshot = {
+    todayDate: '',
+    today: { requests: 0, inputTokens: 0, outputTokens: 0, estCostUsd: 0 },
+    total: { requests: 0, inputTokens: 0, outputTokens: 0, estCostUsd: 0 },
+    chat: { requests: 0, inputTokens: 0, outputTokens: 0, estCostUsd: 0 },
+    decision: { requests: 0, inputTokens: 0, outputTokens: 0, estCostUsd: 0 },
+    keys: [],
+  };
   const hitboxes = new Map();
 
   let composerBox = null;
@@ -421,15 +430,29 @@
     chatEnabled: true,
     chatIntervalSec: 45,
     language: 'vi',
+    decisionEnabled: false,
+    decisionModel: 'gemini-decision-1',
+    hasDecisionKey: false,
     provider: '',
     baseUrl: '',
     model: '',
     hasApiKey: false,
+    apiKeyCount: 0,
+    maskedApiKeys: [],
+    decisionKeyCount: 0,
     llmConfigured: false,
   };
 
   let lastTimeOfDay = '';
   let lastHighContextSent = false;
+  let lastQuotaLowSent = false;
+  let lastSpeedBurstSent = false;
+  let lastCompactionCount = -1;
+  let lastErrorCount = -1;
+  let lastStepKind = '';
+  let lastModelName = '';
+  let lastSwarmRunning = 0;
+  let lastSideRunning = 0;
   let lastCapeActive = false;
   let lastActivityAt = (typeof performance !== 'undefined' ? performance.now() : Date.now());
   let lastPeriodicChatAt = lastActivityAt;
@@ -666,6 +689,7 @@
   let dragVy = 0;
   let lastSocialAt = 0;
   let nextAutoStackAt = lastActivityAt + 14000;
+  let nextDecisionAt = lastActivityAt + 12000;
   let towerHoldUntil = 0;
   let hoverTargetPet = null;
   let hoveredPetId = null;
@@ -812,6 +836,7 @@
     if (wake && isDozing) {
       isDozing = false;
       for (const p of pets) p.wakePop = 12;
+      requestCompanionDecision('wake');
     }
   }
 
@@ -844,6 +869,62 @@
     if (extra && extra.actor) req.actor = extra.actor;
     if (extra && extra.detail) req.detail = extra.detail;
     sendNotify('companions:chat:' + JSON.stringify(req));
+  }
+
+  function requestCompanionDecision(recentEvent) {
+    if (!enabled || !compCfg.decisionEnabled || !compCfg.hasDecisionKey || isDozing || dragPet) return;
+    nextDecisionAt = nowMs() + 24000;
+    const req = {
+      timeOfDay: currentIsNight() ? 'night' : 'day',
+      hour: new Date().getHours(),
+      isGenerating: Boolean(isGenerating),
+      contextPct: Number.isFinite(telemetry.percent) ? Math.round(telemetry.percent) : 0,
+      speedTokPerSec: Number.isFinite(telemetry.tokPerSec) ? Math.round(telemetry.tokPerSec) : 0,
+      compactionCount: Number.isFinite(telemetry.compactionCount) ? Math.floor(telemetry.compactionCount) : 0,
+      stackHeight: getMaxStackHeight(),
+      recentEvent: recentEvent || (isGenerating ? 'generating' : 'coding'),
+      idleSec: Math.max(0, Math.round((nowMs() - lastActivityAt) / 1000)),
+    };
+    sendNotify('companions:decide:' + JSON.stringify(req));
+  }
+
+  function applyDecision(plan) {
+    if (!plan || !enabled || isDozing) return;
+    const now = nowMs();
+    if (plan.buildTower && getMaxStackHeight() < MAX_STACK) {
+      nextAutoStackAt = now;
+    }
+    if (plan.actions && typeof plan.actions === 'object') {
+      for (const pet of pets) {
+        if (pet === dragPet || now < (pet.stayUntil || 0)) continue;
+        const decided = plan.actions[pet.id];
+        if (!decided) continue;
+        const chainLen = getStackChain(getStackRoot(pet)).length;
+        if (decided === 'climb' && !pet.parentId && !getChild(pet) && getMaxStackHeight() < MAX_STACK) {
+          nextAutoStackAt = now;
+        } else if (decided === 'trick') {
+          triggerPetTrick(pet);
+        } else if (decided === 'dance') {
+          pet.action = 'dance';
+          pet.actionTick = 0;
+          pet.actionTimer = 42;
+          setPetEmote(pet, '♪', 36);
+        } else if (decided === 'zoomies' && !pet.parentId && chainLen <= 2) {
+          pet.action = 'zoomies';
+          pet.actionTick = 0;
+          pet.actionTimer = 30;
+          setPetEmote(pet, '💨', 24);
+        } else if (decided === 'prop_chill' && !pet.parentId) {
+          pet.action = 'prop_chill';
+          pet.actionTick = 0;
+          pet.actionTimer = 46;
+          setPetEmote(pet, currentIsNight() ? '✨' : '♪', 36);
+        }
+      }
+    }
+    if (plan.shouldChat && compCfg.chatEnabled) {
+      requestCompanionChat('periodic');
+    }
   }
 
   // --- Speech bubble queue ---
@@ -936,7 +1017,7 @@
     gearEl.type = 'button';
     gearEl.className = 'agy-companions-gear';
     gearEl.textContent = '⚙';
-    gearEl.title = 'Pixel Companions Settings';
+    gearEl.title = formatGearTooltip();
     gearEl.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1329,6 +1410,7 @@
           m.actionTick = 0;
         }
         requestCompanionChat('stack5');
+        requestCompanionDecision('stack5');
       } else {
         const cat = getPetById('cat');
         const capeNow = Boolean(cat && effectForPet(cat)?.id === 'cape');
@@ -1766,6 +1848,12 @@
       isDozing = true;
     }
 
+    // Periodic Decision Brain tick (when gemini-decision-1 is enabled)
+    if (compCfg.decisionEnabled && compCfg.hasDecisionKey && !isDozing && !dragPet && now >= nextDecisionAt) {
+      nextDecisionAt = now + 24000;
+      requestCompanionDecision(isGenerating ? 'generating' : 'coding');
+    }
+
     // Periodic chatter trigger while awake
     const chatIntervalMs = Math.max(15000, (Number(compCfg.chatIntervalSec) || 45) * 1000);
     if (compCfg.chatEnabled && !isDozing && !dragPet && (now - lastPeriodicChatAt >= chatIntervalMs)) {
@@ -1777,6 +1865,7 @@
     const tod = currentIsNight() ? 'night' : 'day';
     if (lastTimeOfDay && tod !== lastTimeOfDay) {
       requestCompanionChat('day_night');
+      requestCompanionDecision('day_night');
     }
     lastTimeOfDay = tod;
 
@@ -2348,11 +2437,140 @@
 
   // --- In-IDE Settings Popover ---
 
+  function fmtTokShort(n) {
+    const v = Number(n) || 0;
+    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+    if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+    return String(Math.round(v));
+  }
+
+  const VND_PER_USD = 25500;
+
+  function fmtCostVND(usd) {
+    const v = (Number(usd) || 0) * VND_PER_USD;
+    if (v <= 0) return '0đ';
+    if (v < 1) return '<1đ';
+    return `${Math.round(v).toLocaleString('vi-VN')}đ`;
+  }
+
+  function formatGearTooltip() {
+    const t = usageSnapshot && usageSnapshot.today ? usageSnapshot.today : null;
+    if (!t || !t.requests) return 'Pixel Companions Settings';
+    const totTok = (t.inputTokens || 0) + (t.outputTokens || 0);
+    return `Pixel Companions Settings — Hôm nay: ${t.requests} calls · ${fmtTokShort(totTok)} tok · ~${fmtCostVND(t.estCostUsd)}`;
+  }
+
+  function renderUsagePanel(container) {
+    if (!container) return;
+    container.textContent = '';
+    const u = usageSnapshot || {};
+    const today = u.today || { requests: 0, inputTokens: 0, outputTokens: 0, estCostUsd: 0 };
+    const total = u.total || { requests: 0, inputTokens: 0, outputTokens: 0, estCostUsd: 0 };
+    const chat = u.chat || { requests: 0, inputTokens: 0, outputTokens: 0, estCostUsd: 0 };
+    const dec = u.decision || { requests: 0, inputTokens: 0, outputTokens: 0, estCostUsd: 0 };
+    const keys = Array.isArray(u.keys) ? u.keys : [];
+
+    const cards = doc.createElement('div');
+    cards.className = 'agy-cs-usage-cards';
+    for (const [label, b] of [['Today', today], ['Total', total]]) {
+      const card = doc.createElement('div');
+      card.className = 'agy-cs-usage-card';
+      const hd = doc.createElement('div');
+      hd.className = 'agy-cs-usage-card-title';
+      hd.textContent = label;
+      const cost = doc.createElement('div');
+      cost.className = 'agy-cs-usage-cost';
+      cost.textContent = `~${fmtCostVND(b.estCostUsd)}`;
+      const meta = doc.createElement('div');
+      meta.className = 'agy-cs-usage-meta';
+      meta.textContent = `${b.requests || 0} calls · ${fmtTokShort(b.inputTokens)} in / ${fmtTokShort(b.outputTokens)} out`;
+      card.appendChild(hd);
+      card.appendChild(cost);
+      card.appendChild(meta);
+      cards.appendChild(card);
+    }
+    container.appendChild(cards);
+
+    const breakdown = doc.createElement('div');
+    breakdown.className = 'agy-cs-usage-list';
+    for (const [label, b] of [['💬 Chat Model', chat], ['🧠 Decision Brain', dec]]) {
+      const row = doc.createElement('div');
+      row.className = 'agy-cs-row';
+      const l = doc.createElement('span');
+      l.className = 'agy-cs-label';
+      l.textContent = label;
+      const v = doc.createElement('span');
+      v.className = 'agy-cs-usage-val';
+      v.textContent = `${b.requests || 0} req · ${fmtTokShort((b.inputTokens || 0) + (b.outputTokens || 0))} tok · ${fmtCostVND(b.estCostUsd)}`;
+      row.appendChild(l);
+      row.appendChild(v);
+      breakdown.appendChild(row);
+    }
+    container.appendChild(breakdown);
+
+    if (keys.length > 0) {
+      const div = doc.createElement('div');
+      div.className = 'agy-cs-divider';
+      container.appendChild(div);
+
+      const klbl = doc.createElement('div');
+      klbl.className = 'agy-cs-label';
+      klbl.textContent = `API Keys (${keys.length})`;
+      container.appendChild(klbl);
+
+      const klist = doc.createElement('div');
+      klist.className = 'agy-cs-usage-list';
+      for (const k of keys) {
+        const row = doc.createElement('div');
+        row.className = 'agy-cs-row';
+        const mk = doc.createElement('span');
+        mk.className = 'agy-cs-key-pill';
+        mk.textContent = k.maskedKey;
+        const st = doc.createElement('span');
+        st.className = 'agy-cs-usage-val';
+        const cd = k.cooldownSec > 0 ? ` · cooldown ${k.cooldownSec}s` : ' · OK';
+        const errTxt = k.errors > 0 ? ` (${k.errors} err)` : '';
+        st.textContent = `${k.requests || 0} req${errTxt}${cd}`;
+        if (k.cooldownSec > 0) st.style.color = '#f59e0b';
+        row.appendChild(mk);
+        row.appendChild(st);
+        klist.appendChild(row);
+      }
+      container.appendChild(klist);
+    }
+
+    const foot = doc.createElement('div');
+    foot.className = 'agy-cs-usage-foot';
+    const note = doc.createElement('span');
+    note.className = 'agy-cs-usage-note';
+    note.textContent = 'Ước tính ~25.500đ/USD (AI Studio free = 0đ)';
+    const resetBtn = doc.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'agy-cs-mini-btn';
+    resetBtn.textContent = 'Reset Stats';
+    resetBtn.addEventListener('click', () => {
+      sendNotify('companions:reset-usage');
+    });
+    foot.appendChild(note);
+    foot.appendChild(resetBtn);
+    container.appendChild(foot);
+  }
+
+  function updateUsage(snap) {
+    if (!snap || typeof snap !== 'object') return;
+    usageSnapshot = snap;
+    if (gearEl) gearEl.title = formatGearTooltip();
+    if (usagePanelEl && usagePanelEl.isConnected) {
+      renderUsagePanel(usagePanelEl);
+    }
+  }
+
   function closeSettings() {
     if (settingsPopoverEl) {
       settingsPopoverEl.remove();
       settingsPopoverEl = null;
       settingsStatusEl = null;
+      usagePanelEl = null;
     }
     doc.removeEventListener('mousedown', onOutsideSettingsClick, true);
     doc.removeEventListener('keydown', onSettingsKeyDown, true);
@@ -2361,7 +2579,7 @@
   function onOutsideSettingsClick(ev) {
     if (!settingsPopoverEl) return;
     if (settingsPopoverEl.contains(ev.target)) return;
-    if (ev.target && ev.target.closest && (ev.target.closest('.agy-companions-trigger') || ev.target.closest('.agy-companions-gear'))) {
+    if (ev.target && ev.target.closest && ev.target.closest('.agy-companions-gear')) {
       return;
     }
     closeSettings();
@@ -2405,6 +2623,40 @@
     header.appendChild(closeBtn);
     pop.appendChild(header);
 
+    // 2-tab bar: Settings | Usage
+    const tabBar = doc.createElement('div');
+    tabBar.className = 'agy-cs-tabs';
+    const tabSettingsBtn = doc.createElement('button');
+    tabSettingsBtn.type = 'button';
+    tabSettingsBtn.className = 'agy-cs-tab is-active';
+    tabSettingsBtn.textContent = '⚙ Settings';
+    const tabUsageBtn = doc.createElement('button');
+    tabUsageBtn.type = 'button';
+    tabUsageBtn.className = 'agy-cs-tab';
+    tabUsageBtn.textContent = '📊 Usage';
+    tabBar.appendChild(tabSettingsBtn);
+    tabBar.appendChild(tabUsageBtn);
+    pop.appendChild(tabBar);
+
+    const settingsPane = doc.createElement('div');
+    settingsPane.className = 'agy-cs-pane';
+    const usagePane = doc.createElement('div');
+    usagePane.className = 'agy-cs-pane';
+    usagePane.style.display = 'none';
+    usagePanelEl = usagePane;
+    renderUsagePanel(usagePane);
+
+    const setActiveTab = (name) => {
+      const isUsage = name === 'usage';
+      tabSettingsBtn.classList.toggle('is-active', !isUsage);
+      tabUsageBtn.classList.toggle('is-active', isUsage);
+      settingsPane.style.display = isUsage ? 'none' : 'flex';
+      usagePane.style.display = isUsage ? 'flex' : 'none';
+      if (isUsage) renderUsagePanel(usagePane);
+    };
+    tabSettingsBtn.addEventListener('click', () => setActiveTab('settings'));
+    tabUsageBtn.addEventListener('click', () => setActiveTab('usage'));
+
     const quickRow = doc.createElement('div');
     quickRow.className = 'agy-cs-quick-actions';
     for (const [label, handler] of [
@@ -2419,7 +2671,7 @@
       qb.addEventListener('click', handler);
       quickRow.appendChild(qb);
     }
-    pop.appendChild(quickRow);
+    settingsPane.appendChild(quickRow);
 
     const makeRow = (labelText, controlEl) => {
       const row = doc.createElement('div');
@@ -2435,7 +2687,7 @@
     const enabledChk = doc.createElement('input');
     enabledChk.type = 'checkbox';
     enabledChk.checked = Boolean(enabled);
-    pop.appendChild(makeRow('Show Companions', enabledChk));
+    settingsPane.appendChild(makeRow('Show Companions', enabledChk));
 
     const todSel = doc.createElement('select');
     todSel.className = 'agy-cs-input';
@@ -2446,23 +2698,7 @@
       if ((compCfg.dayNightMode || 'auto') === val) opt.selected = true;
       todSel.appendChild(opt);
     }
-    pop.appendChild(makeRow('Day / Night', todSel));
-
-    const idleSel = doc.createElement('select');
-    idleSel.className = 'agy-cs-input';
-    for (const mins of [1, 2, 5, 10]) {
-      const opt = doc.createElement('option');
-      opt.value = String(mins);
-      opt.textContent = `${mins} min`;
-      if (Math.abs((compCfg.idleMinutes || 2) - mins) < 0.05) opt.selected = true;
-      idleSel.appendChild(opt);
-    }
-    pop.appendChild(makeRow('Idle Doze', idleSel));
-
-    const chatChk = doc.createElement('input');
-    chatChk.type = 'checkbox';
-    chatChk.checked = compCfg.chatEnabled !== false;
-    pop.appendChild(makeRow('Auto Chat', chatChk));
+    settingsPane.appendChild(makeRow('Day / Night', todSel));
 
     const langSel = doc.createElement('select');
     langSel.className = 'agy-cs-input';
@@ -2473,129 +2709,146 @@
       if ((compCfg.language || 'vi') === val) opt.selected = true;
       langSel.appendChild(opt);
     }
-    pop.appendChild(makeRow('Language', langSel));
+    settingsPane.appendChild(makeRow('Language', langSel));
 
-    const intSel = doc.createElement('select');
-    intSel.className = 'agy-cs-input';
-    for (const sec of [30, 45, 60, 90, 180]) {
-      const opt = doc.createElement('option');
-      opt.value = String(sec);
-      opt.textContent = `${sec}s`;
-      if ((compCfg.chatIntervalSec || 45) === sec) opt.selected = true;
-      intSel.appendChild(opt);
-    }
-    pop.appendChild(makeRow('Chat Interval', intSel));
+    const chatChk = doc.createElement('input');
+    chatChk.type = 'checkbox';
+    chatChk.checked = compCfg.chatEnabled !== false;
+    settingsPane.appendChild(makeRow('Auto Chat', chatChk));
+
+    const decChk = doc.createElement('input');
+    decChk.type = 'checkbox';
+    decChk.checked = Boolean(compCfg.decisionEnabled);
+    settingsPane.appendChild(makeRow('Decision Brain', decChk));
 
     const divider = doc.createElement('div');
     divider.className = 'agy-cs-divider';
-    pop.appendChild(divider);
-
-    const provSel = doc.createElement('select');
-    provSel.className = 'agy-cs-input';
-    for (const [val, txt] of [['', 'Offline only'], ['openai', 'OpenAI-compatible'], ['gemini', 'Gemini API']]) {
-      const opt = doc.createElement('option');
-      opt.value = val;
-      opt.textContent = txt;
-      if ((compCfg.provider || '') === val) opt.selected = true;
-      provSel.appendChild(opt);
-    }
-    pop.appendChild(makeRow('LLM Provider', provSel));
-
-    const presetsWrap = doc.createElement('div');
-    presetsWrap.className = 'agy-cs-presets';
-    const presets = [
-      { label: 'Ollama', prov: 'openai', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:1.5b' },
-      { label: 'Groq', prov: 'openai', url: 'https://api.groq.com/openai/v1', model: 'llama-3.1-8b-instant' },
-      { label: 'OpenRouter', prov: 'openai', url: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash-lite' },
-      { label: 'Gemini Lite', prov: 'gemini', url: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash-lite' },
-    ];
-
-    const urlInp = doc.createElement('input');
-    urlInp.type = 'text';
-    urlInp.className = 'agy-cs-input';
-    urlInp.placeholder = 'http://127.0.0.1:11434/v1';
-    urlInp.value = compCfg.baseUrl || '';
+    settingsPane.appendChild(divider);
 
     const modelInp = doc.createElement('input');
     modelInp.type = 'text';
     modelInp.className = 'agy-cs-input';
-    modelInp.placeholder = 'qwen2.5:1.5b / gemini-2.5-flash-lite';
-    modelInp.value = compCfg.model || '';
+    modelInp.placeholder = 'gemini-2.5-flash-lite';
+    modelInp.value = compCfg.model || 'gemini-2.5-flash-lite';
+    settingsPane.appendChild(makeRow('Chat Model', modelInp));
 
-    const keyWrap = doc.createElement('div');
-    keyWrap.className = 'agy-cs-key-wrap';
-    const keyInp = doc.createElement('input');
-    keyInp.type = 'password';
-    keyInp.className = 'agy-cs-input';
-    keyInp.placeholder = compCfg.hasApiKey ? '•••••• (saved)' : 'Optional (or env var)';
+    const decModelInp = doc.createElement('input');
+    decModelInp.type = 'text';
+    decModelInp.className = 'agy-cs-input';
+    decModelInp.placeholder = 'gemini-decision-1';
+    decModelInp.value = compCfg.decisionModel || 'gemini-decision-1';
+    settingsPane.appendChild(makeRow('Decision Model', decModelInp));
+
+    const keySection = doc.createElement('div');
+    keySection.className = 'agy-cs-key-section';
+    const keyHead = doc.createElement('div');
+    keyHead.className = 'agy-cs-row';
+    const keyLbl = doc.createElement('label');
+    keyLbl.className = 'agy-cs-label';
+    const maskedList = Array.isArray(compCfg.maskedApiKeys) ? compCfg.maskedApiKeys : [];
+    const savedCount = maskedList.length || Number(compCfg.apiKeyCount) || (compCfg.hasApiKey ? 1 : 0);
+    keyLbl.textContent = savedCount > 0 ? `Gemini API Keys (${savedCount} saved)` : 'Gemini API Keys';
     const clearKeyBtn = doc.createElement('button');
     clearKeyBtn.type = 'button';
     clearKeyBtn.className = 'agy-cs-mini-btn';
-    clearKeyBtn.textContent = 'Clear';
-    clearKeyBtn.style.display = compCfg.hasApiKey ? 'inline-block' : 'none';
+    clearKeyBtn.textContent = 'Clear keys';
+    clearKeyBtn.style.display = savedCount > 0 ? 'inline-block' : 'none';
+    keyHead.appendChild(keyLbl);
+    keyHead.appendChild(clearKeyBtn);
+    keySection.appendChild(keyHead);
+
+    const savedListEl = doc.createElement('div');
+    savedListEl.className = 'agy-cs-saved-keys';
+    const removedKeyIndices = new Set();
+    const updateKeyHeader = () => {
+      const remaining = clearKeyRequested ? 0 : Math.max(0, savedCount - removedKeyIndices.size);
+      keyLbl.textContent = remaining > 0 ? `Gemini API Keys (${remaining} saved)` : 'Gemini API Keys';
+      clearKeyBtn.style.display = remaining > 0 ? 'inline-block' : 'none';
+    };
+    if (maskedList.length > 0) {
+      maskedList.forEach((mk, idx) => {
+        const pill = doc.createElement('span');
+        pill.className = 'agy-cs-key-pill';
+        const txt = doc.createElement('span');
+        txt.className = 'agy-cs-key-text';
+        txt.textContent = mk;
+        const rmBtn = doc.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'agy-cs-key-remove';
+        rmBtn.textContent = '×';
+        rmBtn.title = 'Remove this key';
+        rmBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          removedKeyIndices.add(idx);
+          pill.remove();
+          updateKeyHeader();
+        });
+        pill.appendChild(txt);
+        pill.appendChild(rmBtn);
+        savedListEl.appendChild(pill);
+      });
+      keySection.appendChild(savedListEl);
+    }
+
+    const keyInp = doc.createElement('textarea');
+    keyInp.rows = 3;
+    keyInp.className = 'agy-cs-input agy-cs-key-textarea';
+    keyInp.placeholder = 'Add Gemini API key(s) (1 per line or comma-separated)...';
     clearKeyBtn.addEventListener('click', () => {
       clearKeyRequested = true;
+      removedKeyIndices.clear();
       keyInp.value = '';
-      keyInp.placeholder = 'Key will be cleared';
-      clearKeyBtn.style.display = 'none';
+      keyInp.placeholder = 'All saved keys will be cleared on Save';
+      savedListEl.style.display = 'none';
+      updateKeyHeader();
     });
     keyInp.addEventListener('input', () => {
       if (keyInp.value.trim()) clearKeyRequested = false;
     });
-    keyWrap.appendChild(keyInp);
-    keyWrap.appendChild(clearKeyBtn);
-
-    for (const pr of presets) {
-      const b = doc.createElement('button');
-      b.type = 'button';
-      b.className = 'agy-cs-preset-btn';
-      b.textContent = pr.label;
-      b.addEventListener('click', () => {
-        provSel.value = pr.prov;
-        urlInp.value = pr.url;
-        modelInp.value = pr.model;
-        syncLLMFieldVisibility();
-      });
-      presetsWrap.appendChild(b);
-    }
-    pop.appendChild(presetsWrap);
-
-    const llmFields = doc.createElement('div');
-    llmFields.className = 'agy-cs-llm-fields';
-    llmFields.appendChild(makeRow('Base URL', urlInp));
-    llmFields.appendChild(makeRow('Model', modelInp));
-    llmFields.appendChild(makeRow('API Key', keyWrap));
-    pop.appendChild(llmFields);
-
-    const syncLLMFieldVisibility = () => {
-      llmFields.style.display = provSel.value ? 'flex' : 'none';
-    };
-    provSel.addEventListener('change', syncLLMFieldVisibility);
-    syncLLMFieldVisibility();
+    keySection.appendChild(keyInp);
+    settingsPane.appendChild(keySection);
 
     const statusLine = doc.createElement('div');
     statusLine.className = 'agy-cs-status';
     settingsStatusEl = statusLine;
-    pop.appendChild(statusLine);
+    settingsPane.appendChild(statusLine);
 
-    const buildPatch = () => ({
-      pixelCompanions: enabledChk.checked,
-      dayNightMode: todSel.value,
-      idleMinutes: Number(idleSel.value) || 2,
-      chatEnabled: chatChk.checked,
-      chatIntervalSec: Number(intSel.value) || 45,
-      language: langSel.value,
-      llm: {
-        provider: provSel.value,
-        baseUrl: urlInp.value.trim(),
-        model: modelInp.value.trim(),
-        apiKey: keyInp.value.trim(),
-        clearApiKey: clearKeyRequested,
-      },
-    });
+    const buildPatch = () => {
+      const remainingSaved = clearKeyRequested ? 0 : Math.max(0, savedCount - removedKeyIndices.size);
+      const hasAnyKey = Boolean(keyInp.value.trim()) || remainingSaved > 0;
+      return {
+        pixelCompanions: enabledChk.checked,
+        dayNightMode: todSel.value,
+        chatEnabled: chatChk.checked,
+        language: langSel.value,
+        decisionEnabled: decChk.checked,
+        decisionModel: decModelInp.value.trim() || 'gemini-decision-1',
+        llm: {
+          provider: hasAnyKey ? 'gemini' : '',
+          baseUrl: '',
+          model: modelInp.value.trim() || 'gemini-2.5-flash-lite',
+          apiKey: keyInp.value.trim(),
+          appendApiKeys: true,
+          removeKeyIndices: Array.from(removedKeyIndices),
+          clearApiKey: clearKeyRequested,
+        },
+      };
+    };
 
     const actions = doc.createElement('div');
     actions.className = 'agy-cs-actions';
+
+    const testBrainBtn = doc.createElement('button');
+    testBrainBtn.type = 'button';
+    testBrainBtn.className = 'agy-cs-btn';
+    testBrainBtn.textContent = 'Test Brain';
+    testBrainBtn.title = 'Test Gemini Decisions API';
+    testBrainBtn.addEventListener('click', () => {
+      statusLine.textContent = 'Testing brain...';
+      statusLine.setAttribute('data-state', 'pending');
+      sendNotify('companions:test-decision:' + JSON.stringify(buildPatch()));
+    });
 
     const testBtn = doc.createElement('button');
     testBtn.type = 'button';
@@ -2618,9 +2871,13 @@
       setTimeout(() => closeSettings(), 450);
     });
 
+    actions.appendChild(testBrainBtn);
     actions.appendChild(testBtn);
     actions.appendChild(saveBtn);
-    pop.appendChild(actions);
+    settingsPane.appendChild(actions);
+
+    pop.appendChild(settingsPane);
+    pop.appendChild(usagePane);
 
     if (doc.body && typeof doc.body.appendChild === 'function') {
       doc.body.appendChild(pop);
@@ -2631,8 +2888,8 @@
     try {
       const refEl = anchorEl || composerBox;
       const r = refEl && refEl.getBoundingClientRect ? refEl.getBoundingClientRect() : null;
-      const pw = pop.offsetWidth || 290;
-      const ph = pop.offsetHeight || 310;
+      const pw = pop.offsetWidth || 380;
+      const ph = pop.offsetHeight || 360;
       const vw = window.innerWidth || 1024;
       const vh = window.innerHeight || 768;
       const left = r ? Math.max(12, Math.min(vw - pw - 12, Math.round(r.right - pw))) : Math.round((vw - pw) / 2);
@@ -2714,15 +2971,20 @@
     if (opts.telemetry) telemetry = opts.telemetry;
     if (opts.config && typeof opts.config === 'object') {
       compCfg = { ...compCfg, ...opts.config };
+      if (opts.config.usage && typeof opts.config.usage === 'object') {
+        updateUsage(opts.config.usage);
+      }
     }
 
     isGenerating = nextGen;
     if (nextGen && !wasGenerating) {
       markActivity(true);
       requestCompanionChat('generating');
+      requestCompanionDecision('generating');
     } else if (!nextGen && wasGenerating) {
       markActivity(true);
       requestCompanionChat('done');
+      requestCompanionDecision('done');
     }
     wasGenerating = nextGen;
 
@@ -2730,8 +2992,84 @@
     if (pct >= 80 && !lastHighContextSent) {
       lastHighContextSent = true;
       requestCompanionChat('high_context');
+      requestCompanionDecision('high_context');
     } else if (pct < 70) {
       lastHighContextSent = false;
+    }
+
+    // Dynamic agent events from transcript telemetry & daemon signals
+    const compCount = Number.isFinite(telemetry.compactionCount) ? Math.floor(telemetry.compactionCount) : 0;
+    if (lastCompactionCount >= 0 && compCount > lastCompactionCount) {
+      markActivity(true);
+      const midPet = getPetById('cat') || pets[0];
+      if (midPet) spawnConfettiBurst(midPet.x + SPRITE_W / 2, midPet.y, 12);
+      requestCompanionChat('compaction');
+      requestCompanionDecision('compaction');
+    }
+    lastCompactionCount = compCount;
+
+    const errCount = Number.isFinite(telemetry.errorCount) ? Math.floor(telemetry.errorCount) : 0;
+    if (lastErrorCount >= 0 && errCount > lastErrorCount) {
+      markActivity(true);
+      requestCompanionChat('step_error');
+      requestCompanionDecision('step_error');
+    }
+    lastErrorCount = errCount;
+
+    const stepKind = typeof telemetry.lastStepKind === 'string' ? telemetry.lastStepKind : '';
+    if (nextGen && stepKind === 'tool' && lastStepKind !== 'tool') {
+      requestCompanionChat('tool_running');
+      requestCompanionDecision('tool_running');
+    }
+    lastStepKind = stepKind;
+
+    const modelName = typeof telemetry.model === 'string' ? telemetry.model.trim() : '';
+    if (modelName && lastModelName && modelName !== lastModelName) {
+      requestCompanionChat('model_switch', { detail: modelName });
+      requestCompanionDecision('model_switch');
+    }
+    if (modelName) lastModelName = modelName;
+
+    const tps = Number(telemetry.tokPerSec) || 0;
+    if (nextGen && tps >= 100 && !lastSpeedBurstSent) {
+      lastSpeedBurstSent = true;
+      const shiba = getPetById('shiba');
+      if (shiba && !shiba.parentId && shiba !== dragPet) {
+        shiba.action = 'zoomies';
+        shiba.actionTimer = 32;
+        setPetEmote(shiba, '💨', 30);
+      }
+      requestCompanionChat('speed_burst', { actor: 'shiba', detail: `${Math.round(tps)}tok/s` });
+      requestCompanionDecision('speed_burst');
+    } else if (!nextGen || tps < 70) {
+      lastSpeedBurstSent = false;
+    }
+
+    const sig = opts.agentSignals || null;
+    if (sig) {
+      const sw = Number(sig.swarmRunning) || 0;
+      if (sw > 0 && lastSwarmRunning === 0) {
+        markActivity(true);
+        requestCompanionChat('swarm_running', { detail: `${sw}_workers` });
+        requestCompanionDecision('swarm_running');
+      }
+      lastSwarmRunning = sw;
+
+      const sd = Number(sig.sideRunning) || 0;
+      if (sd > 0 && lastSideRunning === 0) {
+        requestCompanionChat('side_chat_running');
+        requestCompanionDecision('side_chat_running');
+      }
+      lastSideRunning = sd;
+
+      const qPct = Number(sig.quotaLowPct);
+      if (Number.isFinite(qPct) && qPct >= 0 && qPct <= 20 && !lastQuotaLowSent) {
+        lastQuotaLowSent = true;
+        requestCompanionChat('quota_low', { detail: `${Math.round(qPct)}%` });
+        requestCompanionDecision('quota_low');
+      } else if (Number.isFinite(qPct) && qPct > 25) {
+        lastQuotaLowSent = false;
+      }
     }
 
     if (settingsPopoverEl) {
@@ -2792,6 +3130,8 @@
   window.__agyPixelCompanions = {
     sync,
     pushChat,
+    applyDecision,
+    updateUsage,
     onTestResult,
     openSettings,
     toggleSettings,

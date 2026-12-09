@@ -57,7 +57,7 @@ func TestCompanionConfigLoadSaveAndSetKey(t *testing.T) {
 	if !def.Features.PixelCompanions {
 		t.Fatalf("expected PixelCompanions default true, got %+v", def.Features)
 	}
-	if def.Companions.DayNightMode != "auto" || def.Companions.IdleMinutes != 2 || !def.Companions.ChatEnabled || def.Companions.ChatIntervalSec != 45 || def.Companions.Language != "vi" || def.Companions.LLM.Provider != "" {
+	if def.Companions.DayNightMode != "auto" || def.Companions.IdleMinutes != 2 || !def.Companions.ChatEnabled || def.Companions.ChatIntervalSec != 45 || def.Companions.Language != "vi" || def.Companions.DecisionModel != "gemini-decision-1" || def.Companions.LLM.Provider != "" {
 		t.Fatalf("unexpected companion defaults: %+v", def.Companions)
 	}
 
@@ -78,6 +78,9 @@ func TestCompanionConfigLoadSaveAndSetKey(t *testing.T) {
 		{"companions.chatEnabled", "false"},
 		{"companions.chatIntervalSec", "30"},
 		{"companions.language", "en"},
+		{"companions.decisionEnabled", "true"},
+		{"companions.decisionModel", "gemini-decision-2"},
+		{"companions.decisionApiKey", "AIza-decision-key"},
 		{"companions.llm.provider", "openai"},
 		{"companions.llm.baseUrl", "http://127.0.0.1:11434/v1"},
 		{"companions.llm.model", "qwen2.5:1.5b"},
@@ -111,6 +114,9 @@ func TestCompanionConfigLoadSaveAndSetKey(t *testing.T) {
 		reloaded.Companions.ChatEnabled ||
 		reloaded.Companions.ChatIntervalSec != 30 ||
 		reloaded.Companions.Language != "en" ||
+		!reloaded.Companions.DecisionEnabled ||
+		reloaded.Companions.DecisionModel != "gemini-decision-2" ||
+		reloaded.Companions.DecisionAPIKey != "AIza-decision-key" ||
 		reloaded.Companions.LLM.Provider != "openai" ||
 		reloaded.Companions.LLM.BaseURL != "http://127.0.0.1:11434/v1" ||
 		reloaded.Companions.LLM.Model != "qwen2.5:1.5b" ||

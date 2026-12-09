@@ -644,7 +644,7 @@
 
     const speedPill = doc.createElement('span');
     if (isMain) speedPill.id = 'agy-speed-pill';
-    speedPill.className = 'agy-pill';
+    speedPill.className = 'agy-pill agy-speed-pill';
     speedPill.setAttribute('tabindex', '-1');
 
     const speedSvg = svgEl('svg', {
@@ -671,23 +671,6 @@
     root.appendChild(ctxPill);
     root.appendChild(cachePill);
     root.appendChild(speedPill);
-
-    let companionsBtn = null;
-    if (isMain) {
-      companionsBtn = doc.createElement('button');
-      companionsBtn.type = 'button';
-      companionsBtn.className = 'agy-companions-trigger';
-      companionsBtn.setAttribute('data-agy-own', '1');
-      companionsBtn.setAttribute('data-agy-companions-on', '1');
-      companionsBtn.title = 'Pixel Companions Settings';
-      companionsBtn.textContent = '🐾';
-      companionsBtn.addEventListener('click', (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        window.__agyPixelCompanions?.toggleSettings(companionsBtn);
-      });
-      root.appendChild(companionsBtn);
-    }
 
     const glow = doc.createElement('div');
     if (isMain) glow.id = 'agy-composer-glow';
@@ -735,13 +718,41 @@
       ringFillEl: ringFill,
       speedPillEl: speedPill,
       speedTextEl: speedText,
-      companionsBtnEl: companionsBtn,
       glowEl: glow,
       composerBox: null,
       modelBtn: null,
       ctxIndBtn: null,
       popoverData: null,
+      ctxFullText: '',
+      ctxShortText: '',
+      resizeObs: null,
     };
+  }
+
+  function applySlotResponsiveLayout(slot) {
+    if (!slot || !slot.rootEl || !slot.composerBox) return;
+    try {
+      const rect = slot.composerBox.getBoundingClientRect();
+      const w = rect && Number.isFinite(rect.width) ? rect.width : 0;
+      const compact = w > 0 && w < 660;
+      const narrow = w > 0 && w < 520;
+      const ultraNarrow = w > 0 && w < 400;
+      slot.rootEl.className = ultraNarrow
+        ? 'agy-composer-telemetry agy-compact agy-narrow agy-ultra-narrow'
+        : narrow
+          ? 'agy-composer-telemetry agy-compact agy-narrow'
+          : compact
+            ? 'agy-composer-telemetry agy-compact'
+            : 'agy-composer-telemetry';
+      if (slot.ctxTextEl && slot.ctxFullText) {
+        const nextTxt = narrow ? (slot.ctxShortText || slot.ctxFullText) : slot.ctxFullText;
+        if (slot.ctxTextEl.textContent !== nextTxt) {
+          slot.ctxTextEl.textContent = nextTxt;
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   function isSlotConnected(slot) {
@@ -756,6 +767,10 @@
 
   function removeSlotNodes(slot) {
     if (!slot) return;
+    if (slot.resizeObs) {
+      try { slot.resizeObs.disconnect(); } catch { /* ignore */ }
+      slot.resizeObs = null;
+    }
     if (slot.slotKey === 'main') {
       window.__agyPixelCompanions?.sync({ composerBox: null, enabled: false });
     }
@@ -810,6 +825,15 @@
         // ignore
       }
       composerBox.insertBefore(slot.glowEl, composerBox.firstChild);
+      if (typeof ResizeObserver === 'function') {
+        try {
+          slot.resizeObs = new ResizeObserver(() => applySlotResponsiveLayout(slot));
+          slot.resizeObs.observe(composerBox);
+        } catch {
+          // ignore
+        }
+      }
+      applySlotResponsiveLayout(slot);
       slots.set(slotKey, slot);
       didAttach = true;
     }
@@ -955,7 +979,31 @@
     return id;
   }
 
-  function renderSlot(slot, telemetry, cfg, isGenerating) {
+  function computeAgentSignals(payload) {
+    let swarmRunning = 0;
+    const swMap = payload && payload.swarmByParent;
+    if (swMap && typeof swMap === 'object') {
+      for (const v of Object.values(swMap)) {
+        if (v && Number.isFinite(v.running) && v.running > 0) swarmRunning += Math.floor(v.running);
+      }
+    }
+    const sideRunning = Array.isArray(payload?.sideRunningParentIds) ? payload.sideRunningParentIds.length : 0;
+    let quotaLowPct = -1;
+    if (Array.isArray(payload?.quotaGroups)) {
+      for (const g of payload.quotaGroups) {
+        if (!g || !Array.isArray(g.buckets)) continue;
+        for (const b of g.buckets) {
+          if (b && b.window === '5h' && Number.isFinite(b.remainingFraction)) {
+            const pct = b.remainingFraction * 100;
+            if (quotaLowPct < 0 || pct < quotaLowPct) quotaLowPct = pct;
+          }
+        }
+      }
+    }
+    return { swarmRunning, sideRunning, quotaLowPct };
+  }
+
+  function renderSlot(slot, telemetry, cfg, isGenerating, agentSignals = null) {
     if (!slot || !isSlotConnected(slot)) return;
     const theme = detectTheme(slot.composerBox);
     const features = cfg.features || { context: true, cache: true, speed: true, glow: true, sidebar: true };
@@ -963,18 +1011,7 @@
     const showExactOnBar = Boolean(cfg.showExactOnBar);
 
     slot.rootEl.setAttribute('data-agy-theme', theme);
-    try {
-      const rect = slot.composerBox.getBoundingClientRect();
-      const narrow = Boolean(rect && rect.width > 0 && rect.width < 480);
-      const ultraNarrow = Boolean(rect && rect.width > 0 && rect.width < 320);
-      slot.rootEl.className = ultraNarrow
-        ? 'agy-composer-telemetry agy-narrow agy-ultra-narrow'
-        : narrow
-          ? 'agy-composer-telemetry agy-narrow'
-          : 'agy-composer-telemetry';
-    } catch {
-      // ignore
-    }
+    applySlotResponsiveLayout(slot);
 
     const showCtx = features.context !== false;
     const showCache = features.cache !== false;
@@ -1010,7 +1047,9 @@
       const ringZone = getRingZone(pct, level);
       slot.ctxPillEl.setAttribute('data-level', level);
       slot.ctxPillEl.setAttribute('data-ring-zone', ringZone);
-      slot.ctxTextEl.textContent = `${fmtPct(pct)} · ${curStr} / ${limStr}`;
+      slot.ctxFullText = `${fmtPct(pct)} · ${curStr} / ${limStr}`;
+      slot.ctxShortText = fmtPct(pct);
+      applySlotResponsiveLayout(slot);
 
       const compactionCount =
         Number.isFinite(telemetry.compactionCount) && telemetry.compactionCount > 0
@@ -1053,7 +1092,7 @@
     } else {
       slot.speedPillEl.style.display = 'inline-flex';
       slot.speedTextEl.textContent = fmtSpeed(telemetry.tokPerSec);
-      slot.speedPillEl.className = isGenerating ? 'agy-pill agy-generating' : 'agy-pill';
+      slot.speedPillEl.className = isGenerating ? 'agy-pill agy-speed-pill agy-generating' : 'agy-pill agy-speed-pill';
     }
 
     if (slot.glowEl) {
@@ -1067,15 +1106,13 @@
 
     if (slot.slotKey === 'main') {
       const companionsOn = features.pixelCompanions !== false;
-      if (slot.companionsBtnEl) {
-        slot.companionsBtnEl.setAttribute('data-agy-companions-on', companionsOn ? '1' : '0');
-      }
       window.__agyPixelCompanions?.sync({
         composerBox: slot.composerBox,
         theme,
         enabled: companionsOn,
         isGenerating,
         telemetry,
+        agentSignals,
         config: cfg.companions || {},
       });
     }
@@ -1529,7 +1566,7 @@
     const mainSlot = slots.get('main');
     if (mainSlot) {
       const isGenerating = Boolean(payload.isGenerating ?? detectGenerating(mainSlot.composerBox));
-      renderSlot(mainSlot, payload.telemetry || {}, cfg, isGenerating);
+      renderSlot(mainSlot, payload.telemetry || {}, cfg, isGenerating, computeAgentSignals(payload));
     }
 
     const slotPayloads = payload.slots && typeof payload.slots === 'object' ? payload.slots : {};
@@ -4934,6 +4971,12 @@
     update: render,
     pushCompanionChat(lines) {
       window.__agyPixelCompanions?.pushChat(lines);
+    },
+    applyCompanionDecision(plan) {
+      window.__agyPixelCompanions?.applyDecision(plan);
+    },
+    updateCompanionUsage(snap) {
+      window.__agyPixelCompanions?.updateUsage(snap);
     },
     onCompanionTestResult(res) {
       window.__agyPixelCompanions?.onTestResult(res);

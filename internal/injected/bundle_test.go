@@ -289,7 +289,7 @@ func TestBuildInjectionScriptIncludesPixelCompanions(t *testing.T) {
 		"getPetEffect",
 		"computeStackDetach",
 		"clampSavedState",
-		"agy-companions-trigger",
+		"agy-companions-gear",
 		"pushCompanionChat",
 		"onCompanionTestResult",
 	} {
@@ -302,7 +302,7 @@ func TestBuildInjectionScriptIncludesPixelCompanions(t *testing.T) {
 		".agy-companion-hitbox",
 		".agy-companion-bubble",
 		".agy-companions-settings-popover",
-		".agy-companions-trigger",
+		".agy-companions-gear",
 	} {
 		if !strings.Contains(cssText, cssNeedle) {
 			t.Fatalf("expected composer-ui.css to contain %q", cssNeedle)
@@ -374,10 +374,12 @@ vm.runInNewContext(fs.readFileSync(0, 'utf8'), sandbox);
 const pc = sandbox.window.__agyPixelCompanions;
 if (!pc || !pc._debug) throw new Error('missing __agyPixelCompanions._debug');
 const comp = sandbox.window.__agyComposer;
-if (!comp || typeof comp.pushCompanionChat !== 'function' || typeof comp.onCompanionTestResult !== 'function') {
+if (!comp || typeof comp.pushCompanionChat !== 'function' || typeof comp.onCompanionTestResult !== 'function' || typeof comp.applyCompanionDecision !== 'function') {
   throw new Error('missing __agyComposer companion hooks');
 }
 comp.pushCompanionChat([{ pet: 'cat', text: 'Meow!', durationMs: 3000 }]);
+comp.applyCompanionDecision({ buildTower: true, shouldChat: false, actions: { cat: 'trick', shiba: 'dance' }, source: 'gemini-decision-1' });
+comp.updateCompanionUsage({ today: { requests: 2, inputTokens: 800, outputTokens: 120, estCostUsd: 0.00012 }, total: { requests: 2, inputTokens: 800, outputTokens: 120, estCostUsd: 0.00012 }, chat: { requests: 1, inputTokens: 500, outputTokens: 120, estCostUsd: 0.00009 }, decision: { requests: 1, inputTokens: 300, outputTokens: 0, estCostUsd: 0.00003 }, keys: [] });
 comp.onCompanionTestResult({ ok: true, source: 'offline' });
 const dbg = pc._debug;
 
