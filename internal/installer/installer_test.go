@@ -84,3 +84,130 @@ func TestDesktopAndBinWrapperPatchRestore(t *testing.T) {
 		t.Fatal("pluginDir should be removed")
 	}
 }
+
+func TestDiscoverDesktopAndSystemOverride(t *testing.T) {
+	root := t.TempDir()
+	userApps := filepath.Join(root, "user-apps")
+	sysApps := filepath.Join(root, "sys-apps")
+	backupDir := filepath.Join(root, "backups")
+	if err := os.MkdirAll(sysApps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sysDesktop := filepath.Join(sysApps, "antigravity.desktop")
+	sysContent := "[Desktop Entry]\nName=Antigravity\nExec=\"/opt/Antigravity/antigravity\" --no-sandbox %U\n"
+	if err := os.WriteFile(sysDesktop, []byte(sysContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	desktopPath, sysSource := discoverDesktopEntry(userApps, []string{sysApps})
+	wantUserDesktop := filepath.Join(userApps, "antigravity.desktop")
+	if desktopPath != wantUserDesktop || sysSource != sysDesktop {
+		t.Fatalf("unexpected discovery: desktop=%q sys=%q", desktopPath, sysSource)
+	}
+
+	// Patch creates a user override without mutating system .desktop
+	res1, err := PatchDesktopEntryWithSource(desktopPath, sysSource, backupDir, 9229)
+	if err != nil || !res1.Changed || res1.Skipped {
+		t.Fatalf("override patch failed: %+v %v", res1, err)
+	}
+	patched, err := os.ReadFile(desktopPath)
+	if err != nil || !strings.Contains(string(patched), "--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1 %U") {
+		t.Fatalf("unexpected override desktop: %s %v", string(patched), err)
+	}
+	// Re-patching the user override is idempotent and preserves override state
+	res2, err := PatchDesktopEntryWithSource(desktopPath, "", backupDir, 9229)
+	if err != nil || res2.Changed {
+		t.Fatalf("expected idempotent override patch, got %+v %v", res2, err)
+	}
+	// Restore deletes the user override cleanly
+	restored, err := RestoreDesktopEntry(desktopPath, backupDir)
+	if err != nil || !restored {
+		t.Fatalf("restore override failed: %v", err)
+	}
+	if _, err := os.Stat(desktopPath); !os.IsNotExist(err) {
+		t.Fatalf("expected user override removed, stat err=%v", err)
+	}
+	if origSys, _ := os.ReadFile(sysDesktop); string(origSys) != sysContent {
+		t.Fatal("system desktop file must remain untouched")
+	}
+}
+
+func TestDiscoverTargetBinaryAndCLISymlinkSurvivesTempRemoval(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "local-bin")
+	realBin := filepath.Join(root, "opt", "antigravity")
+	if err := os.MkdirAll(filepath.Dir(realBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(realBin, []byte("#!/bin/sh\necho real\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	desktopPath := filepath.Join(root, "antigravity.desktop")
+	if err := os.WriteFile(desktopPath, []byte("[Desktop Entry]\nExec=\""+realBin+"\" %U\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := discoverTargetBinary(root, filepath.Join(binDir, "antigravity"), desktopPath, "", "")
+	if got != realBin {
+		t.Fatalf("expected %q from desktop Exec, got %q", realBin, got)
+	}
+	if empty := discoverTargetBinary(root, filepath.Join(binDir, "antigravity"), "", "", ""); empty != "" {
+		t.Fatalf("expected empty target when nothing installed, got %q", empty)
+	}
+
+	// Simulate running install from a temporary downloaded binary, then deleting it.
+	tmpBin := filepath.Join(root, "tmp-download", "agy-composer-linux-amd64")
+	if err := os.MkdirAll(filepath.Dir(tmpBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmpBin, []byte("#!/bin/sh\necho composer\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := Paths{
+		Home:                root,
+		ConfigDir:           filepath.Join(root, "config"),
+		BackupDir:           filepath.Join(root, "config", "backups"),
+		PIDFile:             filepath.Join(root, "config", "daemon.pid"),
+		PluginDir:           filepath.Join(root, "plugins", "agy-composer"),
+		DesktopPath:         filepath.Join(root, "user-apps", "antigravity.desktop"),
+		BinPath:             filepath.Join(binDir, "antigravity"),
+		CLILinkPath:         filepath.Join(binDir, "agy-composer"),
+		DefaultTargetBinary: "",
+		SystemdUnitPath:     filepath.Join(root, "systemd", ServiceName),
+		ExecutablePath:      tmpBin,
+	}
+
+	res, err := InstallAll(9229, false, paths)
+	if err != nil {
+		t.Fatalf("InstallAll failed: %v", err)
+	}
+	if !res.BinSkipped {
+		t.Fatal("expected BinSkipped=true when no target binary exists")
+	}
+	if _, err := os.Lstat(paths.BinPath); !os.IsNotExist(err) {
+		t.Fatalf("expected no dangling bin wrapper, stat err=%v", err)
+	}
+
+	// Delete the original downloaded binary; CLI symlink must still resolve to plugin binary.
+	if err := os.Remove(tmpBin); err != nil {
+		t.Fatal(err)
+	}
+	wantTarget := filepath.Join(paths.PluginDir, "sidecars", "composer", "agy-composer")
+	linkTarget, err := os.Readlink(paths.CLILinkPath)
+	if err != nil || linkTarget != wantTarget {
+		t.Fatalf("expected CLI symlink -> %q, got %q (%v)", wantTarget, linkTarget, err)
+	}
+	if _, err := os.Stat(paths.CLILinkPath); err != nil {
+		t.Fatalf("CLI symlink broken after temp binary removed: %v", err)
+	}
+
+	_, _, plugRemoved := UninstallAll(paths)
+	if !plugRemoved {
+		t.Fatal("expected pluginRemoved=true")
+	}
+	if _, err := os.Lstat(paths.CLILinkPath); !os.IsNotExist(err) {
+		t.Fatalf("expected CLI symlink removed on uninstall, stat err=%v", err)
+	}
+}

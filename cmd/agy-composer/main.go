@@ -73,7 +73,9 @@ func main() {
 			desktopMsg = "patched (backup saved)"
 		}
 		binMsg := "already installed"
-		if res.BinChanged {
+		if res.BinSkipped {
+			binMsg = "not found (skipped)"
+		} else if res.BinChanged {
 			binMsg = "installed (backup saved)"
 		}
 		fmt.Printf("Installed agy-composer %s (CDP port 127.0.0.1:%d):\n", injected.Version, res.CDPPort)
