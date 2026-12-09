@@ -1498,11 +1498,14 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
 
 .agy-companion-hitbox {
   position: absolute;
+  left: 0;
+  top: 0;
   width: 32px;
   height: 30px;
   pointer-events: auto;
   cursor: grab;
   touch-action: none;
+  will-change: transform;
 }
 
 .agy-companion-hitbox:active {
@@ -1533,6 +1536,8 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
 
 .agy-companion-bubble {
   position: absolute;
+  left: 0;
+  top: 0;
   pointer-events: none;
   padding: 4px 8px;
   border-radius: 8px;
@@ -1541,6 +1546,7 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   z-index: 45;
   opacity: 0;
   transition: opacity 160ms ease;
+  will-change: transform;
   background: rgba(17, 24, 39, 0.92);
   color: #f8fafc;
   border: 1px solid rgba(168, 85, 247, 0.45);

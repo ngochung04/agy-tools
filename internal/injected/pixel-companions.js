@@ -694,10 +694,17 @@
   let hoverTargetPet = null;
   let hoveredPetId = null;
 
-  // Speech bubble queue
+  // Speech bubble queue + cached layout measurements (avoids 30fps forced reflows)
   let speechQueue = [];
   let activeSpeech = null;
   let speechTimer = null;
+  let cachedBubbleW = 150;
+  let cachedBubbleH = 28;
+  let lastBubbleX = -9999;
+  let lastBubbleY = -9999;
+  let lastRawRectSig = '';
+  let cachedAnchor = null;
+  const hitboxCache = new Map();
 
   function nowMs() {
     return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -960,8 +967,14 @@
       const pet = getPetById(activeSpeech.pet);
       bubbleEl.textContent = (pet ? `${pet.name}: ` : '') + activeSpeech.text;
       bubbleEl.setAttribute('data-agy-pet', activeSpeech.pet);
+      const maxW = Math.min(220, Math.max(120, (W > 0 ? W : 400) - 24));
+      bubbleEl.style.maxWidth = `${maxW}px`;
       bubbleEl.style.display = 'block';
       bubbleEl.style.opacity = '1';
+      cachedBubbleW = bubbleEl.offsetWidth || 150;
+      cachedBubbleH = bubbleEl.offsetHeight || 28;
+      lastBubbleX = -9999;
+      lastBubbleY = -9999;
       positionActiveBubble();
     }
     speechTimer = setTimeout(advanceSpeech, activeSpeech.durationMs);
@@ -972,14 +985,13 @@
     const pet = getPetById(activeSpeech.pet);
     if (!pet) return;
     const cx = pet.x + SPRITE_W / 2;
-    const maxW = Math.min(220, Math.max(120, W - 24));
-    bubbleEl.style.maxWidth = `${maxW}px`;
-    const bw = bubbleEl.offsetWidth || 150;
-    const bh = bubbleEl.offsetHeight || 28;
-    const left = Math.max(6, Math.min(W - bw - 6, Math.round(cx - bw / 2)));
-    const top = Math.max(4, Math.round(pet.y - bh - 8));
-    bubbleEl.style.left = `${left}px`;
-    bubbleEl.style.top = `${top}px`;
+    const left = Math.max(6, Math.min(W - cachedBubbleW - 6, Math.round(cx - cachedBubbleW / 2)));
+    const top = Math.max(4, Math.round(pet.y - cachedBubbleH - 8));
+    if (left !== lastBubbleX || top !== lastBubbleY) {
+      lastBubbleX = left;
+      lastBubbleY = top;
+      bubbleEl.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+    }
   }
 
   function pushChat(lines) {
@@ -1092,7 +1104,7 @@
 
   function detectSnowOverlay(box, rect) {
     const now = nowMs();
-    if (now - snowCheckAt < 800) {
+    if (now - snowCheckAt < 3000) {
       return cachedSnowInfo;
     }
     snowCheckAt = now;
@@ -1220,7 +1232,13 @@
       hostEl.style.display = 'none';
       return false;
     }
-    const anchor = resolveAnchorBoxAndRect(composerBox, rawRect);
+    const rawSig = `${Math.round(rawRect.left)}|${Math.round(rawRect.top)}|${Math.round(rawRect.width)}|${Math.round(rawRect.bottom)}`;
+    let anchor = cachedAnchor;
+    if (!anchor || rawSig !== lastRawRectSig || !anchor.box || !anchor.box.isConnected) {
+      anchor = resolveAnchorBoxAndRect(composerBox, rawRect);
+      cachedAnchor = anchor;
+      lastRawRectSig = rawSig;
+    }
     const rect = anchor.rect;
     if (!rect || rect.width < 120 || rect.top < 50) {
       hostEl.style.display = 'none';
@@ -2354,9 +2372,23 @@
       drawCompanion(pet, p.x, p.y, pet === dragPet);
       const hb = hitboxes.get(pet.id);
       if (hb) {
-        hb.style.left = `${Math.round(p.x - 2)}px`;
-        hb.style.top = `${Math.round(p.y - 2)}px`;
-        hb.style.zIndex = String(10 + getStackDepth(pet));
+        const rx = Math.round(p.x - 2);
+        const ry = Math.round(p.y - 2);
+        const rz = 10 + getStackDepth(pet);
+        const prev = hitboxCache.get(pet.id);
+        if (!prev || prev.x !== rx || prev.y !== ry) {
+          hb.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+        }
+        if (!prev || prev.z !== rz) {
+          hb.style.zIndex = String(rz);
+        }
+        if (!prev) {
+          hitboxCache.set(pet.id, { x: rx, y: ry, z: rz });
+        } else {
+          prev.x = rx;
+          prev.y = ry;
+          prev.z = rz;
+        }
       }
     }
 
@@ -2418,7 +2450,7 @@
         if (hostEl) hostEl.style.display = 'none';
         return;
       }
-      if (ts - rectSyncAt > 250) {
+      if (ts - rectSyncAt > 1000) {
         rectSyncAt = ts;
         if (!syncRect()) {
           return; // 0 FPS while off-screen/narrow; ResizeObserver resumes
@@ -3120,6 +3152,9 @@
     bubbleEl = null;
     gearEl = null;
     hitboxes.clear();
+    hitboxCache.clear();
+    cachedAnchor = null;
+    lastRawRectSig = '';
     composerBox = null;
     delete window.__agyPixelCompanions;
   }
