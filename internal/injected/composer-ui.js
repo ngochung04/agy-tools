@@ -4297,31 +4297,123 @@
     if (typeof text !== 'string' || !text.includes('`')) return null;
     const segments = [];
     let rest = text;
+    let cursor = 0;
     let hasInline = false;
 
     while (rest.length > 0) {
       const m = INLINE_CODE_FIND_RE.exec(rest);
       if (!m) {
-        segments.push({ type: 'text', value: rest });
+        segments.push({ type: 'text', value: rest, start: cursor, end: cursor + rest.length });
         break;
       }
       const leadEnd = m.index + m[1].length;
       if (leadEnd > 0) {
-        segments.push({ type: 'text', value: rest.slice(0, leadEnd) });
+        segments.push({ type: 'text', value: rest.slice(0, leadEnd), start: cursor, end: cursor + leadEnd });
       }
       const token = m[2];
-      segments.push({ type: 'inline-code', value: token.slice(1, -1) });
+      const tokStart = cursor + leadEnd;
+      const tokEnd = tokStart + token.length;
+      segments.push({ type: 'inline-code', value: token.slice(1, -1), start: tokStart, end: tokEnd });
       hasInline = true;
+      cursor = tokEnd;
       rest = rest.slice(leadEnd + token.length);
     }
 
     return hasInline ? segments : null;
   }
 
-  function appendFormattedText(parent, text) {
+  function extractCleanNodeText(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) {
+      return (node.nodeValue || '').replace(/\r\n/g, '\n');
+    }
+    if (node.nodeType !== 1) return '';
+    if (node.tagName === 'BR') return '\n';
+    if (
+      (typeof node.getAttribute === 'function' && (
+        node.getAttribute('aria-hidden') === 'true' ||
+        node.getAttribute('data-find-ignore') === 'true'
+      )) ||
+      node.classList?.contains?.('sr-only')
+    ) {
+      return '';
+    }
+    const kids = node.childNodes;
+    if (kids && kids.length > 0) {
+      let out = '';
+      for (const ch of kids) {
+        out += extractCleanNodeText(ch);
+      }
+      return out;
+    }
+    return (node.textContent || '').replace(/\r\n/g, '\n');
+  }
+
+  function extractSourcePieces(srcEl) {
+    if (!srcEl) return { fullText: '', pieces: [], sig: '' };
+    const pieces = [];
+    let fullText = '';
+    const kids = srcEl.childNodes;
+    if (kids && kids.length > 0) {
+      for (const node of kids) {
+        if (node.nodeType === 3) {
+          const text = (node.nodeValue || '').replace(/\r\n/g, '\n');
+          if (text.length > 0) {
+            const start = fullText.length;
+            fullText += text;
+            pieces.push({ kind: 'text', text, start, end: fullText.length });
+          }
+        } else if (node.nodeType === 1) {
+          if (node.tagName === 'BR') {
+            const start = fullText.length;
+            fullText += '\n';
+            pieces.push({ kind: 'text', text: '\n', start, end: fullText.length });
+          } else {
+            const text = extractCleanNodeText(node);
+            const start = fullText.length;
+            fullText += text;
+            pieces.push({ kind: 'el', el: node, text, start, end: fullText.length });
+          }
+        }
+      }
+    } else {
+      fullText = (srcEl.textContent || '').replace(/\r\n/g, '\n');
+      if (fullText.length > 0) {
+        pieces.push({ kind: 'text', text: fullText, start: 0, end: fullText.length });
+      }
+    }
+    const childElemCount = srcEl.children ? srcEl.children.length : 0;
+    return { fullText, pieces, sig: `${fullText}\0${childElemCount}` };
+  }
+
+  function appendPlainRange(parent, absStart, absEnd, pieces, fallbackText) {
+    if (!Array.isArray(pieces) || pieces.length === 0) {
+      if (fallbackText) parent.appendChild(doc.createTextNode(fallbackText));
+      return;
+    }
+    for (const p of pieces) {
+      if (p.end <= absStart) continue;
+      if (p.start >= absEnd) break;
+      if (p.kind === 'el' && p.start >= absStart && p.end <= absEnd && typeof p.el?.cloneNode === 'function') {
+        parent.appendChild(p.el.cloneNode(true));
+      } else {
+        const s = Math.max(absStart, p.start) - p.start;
+        const e = Math.min(absEnd, p.end) - p.start;
+        if (e > s) {
+          parent.appendChild(doc.createTextNode(p.text.slice(s, e)));
+        }
+      }
+    }
+  }
+
+  function appendFormattedText(parent, text, segStart = 0, pieces = null) {
     const inlineSegs = parseInlineCodeSegments(text);
     if (!inlineSegs) {
-      parent.textContent = text;
+      if (Array.isArray(pieces) && pieces.length > 0) {
+        appendPlainRange(parent, segStart, segStart + text.length, pieces, text);
+      } else {
+        parent.textContent = text;
+      }
       return;
     }
     for (const seg of inlineSegs) {
@@ -4330,15 +4422,26 @@
         codeEl.className = 'agy-user-inline-code';
         codeEl.textContent = seg.value;
         parent.appendChild(codeEl);
+      } else if (Array.isArray(pieces) && pieces.length > 0) {
+        appendPlainRange(parent, segStart + seg.start, segStart + seg.end, pieces, seg.value);
       } else {
         parent.appendChild(doc.createTextNode(seg.value));
       }
     }
   }
 
+  const USER_FENCE_OPEN_RE = /^[ \t]*(`{3,})([a-zA-Z0-9_+#.-]*)\s*$/;
+
   function parseUserMessageFencedBlocks(text) {
     if (typeof text !== 'string' || !text.includes('```')) return null;
-    const lines = text.replace(/\r\n/g, '\n').split('\n');
+    const norm = text.replace(/\r\n/g, '\n');
+    const rawLines = norm.split('\n');
+    const lineObjs = [];
+    let offset = 0;
+    for (const ln of rawLines) {
+      lineObjs.push({ text: ln, start: offset, end: offset + ln.length });
+      offset += ln.length + 1;
+    }
     const segments = [];
     let textBuf = [];
     let hasCode = false;
@@ -4346,19 +4449,24 @@
 
     const flushText = () => {
       if (textBuf.length === 0) return;
-      const joined = textBuf.join('\n').replace(/^\n+|\n+$/g, '');
-      if (joined.length > 0) {
-        segments.push({ type: 'text', value: joined });
+      let segStart = textBuf[0].start;
+      let segEnd = textBuf[textBuf.length - 1].end;
+      while (segStart < segEnd && norm[segStart] === '\n') segStart += 1;
+      while (segEnd > segStart && norm[segEnd - 1] === '\n') segEnd -= 1;
+      if (segEnd > segStart) {
+        segments.push({ type: 'text', value: norm.slice(segStart, segEnd), start: segStart, end: segEnd });
       }
       textBuf = [];
     };
 
-    while (i < lines.length) {
-      const open = parseFenceOpen(lines[i]);
-      if (open) {
+    while (i < lineObjs.length) {
+      const m = USER_FENCE_OPEN_RE.exec(lineObjs[i].text);
+      if (m) {
+        const fenceLen = m[1].length;
+        const closeRe = new RegExp(`^[ \\t]*\`{${fenceLen},}\\s*$`);
         let closeIdx = -1;
-        for (let j = i + 1; j < lines.length; j++) {
-          if (isFenceClose(lines[j])) {
+        for (let j = i + 1; j < lineObjs.length; j++) {
+          if (closeRe.test(lineObjs[j].text)) {
             closeIdx = j;
             break;
           }
@@ -4368,14 +4476,16 @@
           hasCode = true;
           segments.push({
             type: 'code',
-            lang: open.lang,
-            value: lines.slice(i + 1, closeIdx).join('\n'),
+            lang: m[2] || '',
+            value: lineObjs.slice(i + 1, closeIdx).map((l) => l.text).join('\n'),
+            start: lineObjs[i].start,
+            end: lineObjs[closeIdx].end,
           });
           i = closeIdx + 1;
           continue;
         }
       }
-      textBuf.push(lines[i]);
+      textBuf.push(lineObjs[i]);
       i += 1;
     }
 
@@ -4477,12 +4587,12 @@
           break;
         }
         const host = srcEl?.parentElement;
-        if (!srcEl || !host || (srcEl.children && srcEl.children.length > 0)) {
+        if (!srcEl || !host) {
           if (host) clearUserMessageCodeBlock(host);
           continue;
         }
 
-        const rawText = srcEl.textContent || '';
+        const { fullText: rawText, pieces, sig } = extractSourcePieces(srcEl);
         if (!rawText.includes('`')) {
           clearUserMessageCodeBlock(host);
           continue;
@@ -4502,7 +4612,7 @@
             break;
           }
         }
-        if (rendered && rendered.getAttribute('data-agy-sig') === rawText) {
+        if (rendered && rendered.getAttribute('data-agy-sig') === sig) {
           if (host.getAttribute('data-agy-queued-code') !== '1') {
             host.setAttribute('data-agy-queued-code', '1');
           }
@@ -4517,17 +4627,17 @@
           rendered.setAttribute('dir', 'auto');
           host.appendChild(rendered);
         }
-        rendered.setAttribute('data-agy-sig', rawText);
+        rendered.setAttribute('data-agy-sig', sig);
         rendered.textContent = '';
 
-        const renderSegs = segments || [{ type: 'text', value: rawText }];
+        const renderSegs = segments || [{ type: 'text', value: rawText, start: 0, end: rawText.length }];
         for (const seg of renderSegs) {
           if (seg.type === 'code') {
             rendered.appendChild(buildUserCodeCard(seg, true));
           } else {
             const textDiv = doc.createElement('div');
             textDiv.className = 'agy-user-text-seg';
-            appendFormattedText(textDiv, seg.value);
+            appendFormattedText(textDiv, seg.value, seg.start || 0, pieces);
             rendered.appendChild(textDiv);
           }
         }
@@ -4553,12 +4663,12 @@
           break;
         }
       }
-      if (!srcEl || (srcEl.children && srcEl.children.length > 0)) {
+      if (!srcEl) {
         clearUserMessageCodeBlock(container);
         continue;
       }
 
-      const rawText = srcEl.textContent || '';
+      const { fullText: rawText, pieces, sig } = extractSourcePieces(srcEl);
       if (!rawText.includes('`')) {
         clearUserMessageCodeBlock(container);
         continue;
@@ -4578,7 +4688,7 @@
           break;
         }
       }
-      if (rendered && rendered.getAttribute('data-agy-sig') === rawText) {
+      if (rendered && rendered.getAttribute('data-agy-sig') === sig) {
         if (container.getAttribute('data-agy-user-code') !== '1') {
           container.setAttribute('data-agy-user-code', '1');
         }
@@ -4593,17 +4703,17 @@
         rendered.setAttribute('dir', 'auto');
         container.appendChild(rendered);
       }
-      rendered.setAttribute('data-agy-sig', rawText);
+      rendered.setAttribute('data-agy-sig', sig);
       rendered.textContent = '';
 
-      const renderSegs = segments || [{ type: 'text', value: rawText }];
+      const renderSegs = segments || [{ type: 'text', value: rawText, start: 0, end: rawText.length }];
       for (const seg of renderSegs) {
         if (seg.type === 'code') {
           rendered.appendChild(buildUserCodeCard(seg, false));
         } else {
           const textDiv = doc.createElement('div');
           textDiv.className = 'agy-user-text-seg';
-          appendFormattedText(textDiv, seg.value);
+          appendFormattedText(textDiv, seg.value, seg.start || 0, pieces);
           rendered.appendChild(textDiv);
         }
       }
@@ -4996,6 +5106,8 @@
       computeInlineCodeKeyAction,
       parseUserMessageFencedBlocks,
       parseInlineCodeSegments,
+      extractCleanNodeText,
+      extractSourcePieces,
     },
     _debugTitlebarQuota: {
       formatQuotaCountdown,

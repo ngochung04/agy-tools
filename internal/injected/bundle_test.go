@@ -620,3 +620,202 @@ func TestHabitatBackgroundBundled(t *testing.T) {
 		}
 	}
 }
+
+func TestUserMessageCodeBlockWithAutolinkURLs(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+
+	script := BuildInjectionScript()
+	harness := `
+const fs = require('fs');
+const vm = require('vm');
+const noop = () => {};
+
+function makeText(v) {
+  return { nodeType: 3, nodeValue: String(v), textContent: String(v) };
+}
+
+function makeEl(tag, opts = {}) {
+  const el = {
+    nodeType: 1,
+    tagName: String(tag || 'DIV').toUpperCase(),
+    className: opts.className || '',
+    attributes: { ...(opts.attrs || {}) },
+    childNodes: [],
+    style: {},
+    parentElement: null,
+    get children() { return this.childNodes.filter((n) => n.nodeType === 1); },
+    get textContent() { return this.childNodes.map((n) => n.textContent || '').join(''); },
+    set textContent(v) { this.childNodes = v ? [makeText(v)] : []; },
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; },
+    hasAttribute(k) { return k in this.attributes; },
+    removeAttribute(k) { delete this.attributes[k]; },
+    appendChild(c) {
+      c.parentElement = this;
+      this.childNodes.push(c);
+      return c;
+    },
+    insertBefore(c) {
+      c.parentElement = this;
+      this.childNodes.unshift(c);
+      return c;
+    },
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.childNodes.indexOf(this);
+      if (idx >= 0) this.parentElement.childNodes.splice(idx, 1);
+      this.parentElement = null;
+    },
+    cloneNode(deep) {
+      const copy = makeEl(this.tagName, { className: this.className, attrs: this.attributes });
+      if (deep) {
+        for (const ch of this.childNodes) {
+          copy.appendChild(ch.nodeType === 3 ? makeText(ch.nodeValue) : ch.cloneNode(true));
+        }
+      }
+      return copy;
+    },
+    addEventListener: noop,
+    removeEventListener: noop,
+    classList: {
+      contains(cls) { return String(el.className || '').split(/\s+/).includes(cls); },
+      add(cls) { el.className = (el.className ? el.className + ' ' : '') + cls; },
+      remove: noop,
+    },
+    querySelector(sel) {
+      const all = this.querySelectorAll(sel);
+      return all[0] || null;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (sel.includes('user-message-content') && c.getAttribute('data-testid') === 'user-message-content') out.push(c);
+          if (sel.includes('agy-user-code-rendered') && c.classList.contains('agy-user-code-rendered')) out.push(c);
+          if (sel.includes('agy-user-code-card') && c.classList.contains('agy-user-code-card')) out.push(c);
+          if (sel.includes('agy-user-inline-code') && c.classList.contains('agy-user-inline-code')) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    },
+  };
+  return el;
+}
+
+function makeAutolinkSpan(url) {
+  const wrap = makeEl('span', { className: 'inline' });
+  const a = makeEl('a', { className: 'text-link', attrs: { href: url } });
+  a.appendChild(makeText(url.slice(0, -1)));
+  const nowrap = makeEl('span', { className: 'whitespace-nowrap' });
+  nowrap.appendChild(makeText(url.slice(-1)));
+  const iconWrap = makeEl('span', { attrs: { 'aria-hidden': 'true' } });
+  iconWrap.appendChild(makeEl('svg'));
+  nowrap.appendChild(iconWrap);
+  a.appendChild(nowrap);
+  const sr = makeEl('span', { className: 'sr-only select-none', attrs: { 'data-find-ignore': 'true' } });
+  sr.appendChild(makeText(' (opens in external browser)'));
+  a.appendChild(sr);
+  wrap.appendChild(a);
+  return wrap;
+}
+
+const body = makeEl('body');
+const umc = makeEl('div', { attrs: { 'data-testid': 'user-message-content' } });
+const src = makeEl('div', { attrs: { 'data-quotable': 'true' } });
+const bt = String.fromCharCode(96);
+const fence = bt + bt + bt;
+src.appendChild(makeText("see "));
+src.appendChild(makeAutolinkSpan("https://docs.example.com"));
+src.appendChild(makeText(" and " + bt));
+src.appendChild(makeAutolinkSpan("https://inline.example.com"));
+src.appendChild(makeText(bt + "\n" + fence + "\ngit push\nUsername for '"));
+src.appendChild(makeAutolinkSpan("https://github.com"));
+src.appendChild(makeText("': ngochung04\nfatal: '"));
+src.appendChild(makeAutolinkSpan("https://github.com/ngochung04/agy-tools.git/"));
+src.appendChild(makeText("': 403\n" + fence));
+umc.appendChild(src);
+body.appendChild(umc);
+
+const doc = {
+  documentElement: makeEl('html'),
+  head: makeEl('head'),
+  body,
+  createElement: (tag) => makeEl(tag),
+  createTextNode: (t) => makeText(t),
+  getElementById: () => null,
+  querySelector: (s) => body.querySelector(s),
+  querySelectorAll: (s) => body.querySelectorAll(s),
+  addEventListener: noop,
+  removeEventListener: noop,
+};
+
+const win = {
+  document: doc,
+  navigator: {},
+  addEventListener: noop,
+  removeEventListener: noop,
+  setTimeout: () => 1,
+  clearTimeout: noop,
+  setInterval: () => 1,
+  clearInterval: noop,
+  requestAnimationFrame: () => 1,
+  cancelAnimationFrame: noop,
+  getComputedStyle: () => ({}),
+};
+win.window = win;
+const ctx = { window: win, document: doc, navigator: win.navigator, console, setTimeout: win.setTimeout, clearTimeout: noop, setInterval: win.setInterval, clearInterval: noop, URL, Map, Set };
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(0, 'utf8'), ctx);
+
+const rendered = umc.querySelector('.agy-user-code-rendered');
+const card = umc.querySelector('.agy-user-code-card');
+const inlineCode = umc.querySelector('.agy-user-inline-code');
+const preservedLink = rendered ? rendered.querySelectorAll('a') : [];
+console.log(JSON.stringify({
+  dataUserCode: umc.getAttribute('data-agy-user-code'),
+  hasCard: Boolean(card),
+  cardText: card ? card.textContent : '',
+  inlineText: inlineCode ? inlineCode.textContent : '',
+  renderedText: rendered ? rendered.textContent : '',
+  hasExternalLinkOutsideCode: Boolean(rendered && rendered.childNodes[0] && rendered.childNodes[0].children.some((c) => c.className === 'inline')),
+}));
+`
+	cmd := exec.Command(nodeBin, "-e", harness)
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node harness failed: %v\n%s", err, string(out))
+	}
+
+	var res struct {
+		DataUserCode               string `json:"dataUserCode"`
+		HasCard                    bool   `json:"hasCard"`
+		CardText                   string `json:"cardText"`
+		InlineText                 string `json:"inlineText"`
+		RenderedText               string `json:"renderedText"`
+		HasExternalLinkOutsideCode bool   `json:"hasExternalLinkOutsideCode"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		t.Fatalf("unmarshal harness output: %v\n%s", err, string(out))
+	}
+	if res.DataUserCode != "1" || !res.HasCard {
+		t.Fatalf("expected fenced code block with autolinked URLs to render, got %+v", res)
+	}
+	if strings.Contains(res.CardText, "opens in external browser") {
+		t.Fatalf("expected sr-only text to be stripped from code card, got %q", res.CardText)
+	}
+	if !strings.Contains(res.CardText, "https://github.com/ngochung04/agy-tools.git/") {
+		t.Fatalf("expected clean URL inside code card, got %q", res.CardText)
+	}
+	if res.InlineText != "https://inline.example.com" {
+		t.Fatalf("expected inline code URL to render cleanly, got %q", res.InlineText)
+	}
+	if !res.HasExternalLinkOutsideCode {
+		t.Fatalf("expected autolinked URL outside code blocks to remain preserved, got %+v", res)
+	}
+}
