@@ -33,6 +33,7 @@ Examples:
   agy-composer config showExactOnBar true
   agy-composer config glowMode active
   agy-composer config features.hideMissingProjects false
+  agy-composer config features.pixelCompanions false
   agy-composer config modelLimits.gemini-4-neon-* 1000000
 `, injected.Version)
 }

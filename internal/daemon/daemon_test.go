@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agy-composer/internal/cdp"
+	"agy-composer/internal/config"
 )
 
 func TestPatchMainJSBundleAllThreePatches(t *testing.T) {
@@ -46,6 +47,7 @@ type mockSession struct {
 	open      bool
 	hostState any
 	sent      []string
+	evals     []string
 	updates   []updatePayload
 	destroyed bool
 	listeners map[string][]func(json.RawMessage)
@@ -87,6 +89,7 @@ func (m *mockSession) Send(method string, params any, _ time.Duration) (json.Raw
 func (m *mockSession) Evaluate(expr string, _ bool) (json.RawMessage, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.evals = append(m.evals, expr)
 	if strings.Contains(expr, "getHostState") {
 		b, _ := json.Marshal(m.hostState)
 		return b, nil
@@ -450,5 +453,142 @@ func TestParseQuotaGroups(t *testing.T) {
 	}
 	if _, ok := parseQuotaGroups([]byte(`not json`)); ok {
 		t.Fatalf("expected invalid json to return ok=false")
+	}
+}
+
+func TestCompanionBindingRoutesSaveChatAndTestWithoutLeakingAPIKey(t *testing.T) {
+	root := t.TempDir()
+	brainDir := filepath.Join(root, "brain")
+	cfgDir := filepath.Join(root, "cfg")
+	convA := "11111111-1111-1111-1111-111111111111"
+	seedTranscript(t, brainDir, convA, 120_000)
+
+	hs := &hostState{
+		ConversationID: convA,
+		ModelLabel:     "Gemini 4 Neon High",
+		Mounted:        true,
+	}
+
+	var sess *mockSession
+	d := New(Options{
+		ConfigDir:       cfgDir,
+		BrainDir:        brainDir,
+		SummariesDBPath: filepath.Join(root, "missing.db"),
+		PollInterval:    time.Hour,
+		SyncInterval:    time.Hour,
+		DiscoverTargets: func(_ string, _ int, _ time.Duration) ([]cdp.Target, error) {
+			return []cdp.Target{{ID: "t1", Type: "page", URL: "https://127.0.0.1:34111/c/" + convA, WebSocketDebuggerURL: "ws://127.0.0.1:9229/1"}}, nil
+		},
+		CreateSession: func(_ cdp.Target) cdp.Session {
+			sess = newMockSession(hs)
+			return sess
+		},
+		InjectionScript: "/* mock */",
+	})
+
+	d.Start()
+	defer d.Stop()
+
+	evalCount := func() int {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return len(sess.evals)
+	}
+	waitEvalSince := func(since int, substr string) bool {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			sess.mu.Lock()
+			for i := since; i < len(sess.evals); i++ {
+				if strings.Contains(sess.evals[i], substr) {
+					sess.mu.Unlock()
+					return true
+				}
+			}
+			sess.mu.Unlock()
+			time.Sleep(15 * time.Millisecond)
+		}
+		return false
+	}
+
+	// 1. Save companion settings including an API key via __agyNotify
+	c1 := evalCount()
+	save1 := `companions:save:{"pixelCompanions":true,"dayNightMode":"day","idleMinutes":5,"chatEnabled":true,"chatIntervalSec":60,"language":"en","llm":{"provider":"openai","baseUrl":"http://127.0.0.1:11434/v1","model":"qwen2.5:1.5b","apiKey":"secret-123"}}`
+	sess.emit("Runtime.bindingCalled", map[string]string{"name": "__agyNotify", "payload": save1})
+
+	if !waitEvalSince(c1, `"hasApiKey":true`) {
+		t.Fatalf("expected sanitized updatePayload with hasApiKey:true")
+	}
+
+	saved := config.Load(cfgDir)
+	if saved.Companions.LLM.APIKey != "secret-123" || saved.Companions.DayNightMode != "day" || saved.Companions.Language != "en" {
+		t.Fatalf("saved config mismatch: %+v", saved.Companions)
+	}
+
+	// Verify API key NEVER appeared in any browser Evaluate call
+	sess.mu.Lock()
+	for _, ex := range sess.evals {
+		if strings.Contains(ex, "secret-123") {
+			sess.mu.Unlock()
+			t.Fatalf("API key leaked into browser Evaluate call: %s", ex)
+		}
+	}
+	sess.mu.Unlock()
+
+	// 2. Partial save with empty apiKey & clearApiKey=false preserves saved key
+	c2 := evalCount()
+	save2 := `companions:save:{"pixelCompanions":true,"dayNightMode":"night","idleMinutes":2,"chatEnabled":true,"chatIntervalSec":90,"language":"vi","llm":{"provider":"openai","baseUrl":"http://127.0.0.1:11434/v1","model":"qwen2.5:1.5b","apiKey":"","clearApiKey":false}}`
+	sess.emit("Runtime.bindingCalled", map[string]string{"name": "__agyNotify", "payload": save2})
+	if !waitEvalSince(c2, `"dayNightMode":"night"`) {
+		t.Fatalf("expected second save to push dayNightMode:night")
+	}
+	saved2 := config.Load(cfgDir)
+	if saved2.Companions.LLM.APIKey != "secret-123" {
+		t.Fatalf("expected empty apiKey save to preserve existing key, got %q", saved2.Companions.LLM.APIKey)
+	}
+
+	// 3. Save with clearApiKey=true clears saved key & provider offline
+	c3 := evalCount()
+	save3 := `companions:save:{"pixelCompanions":true,"dayNightMode":"auto","idleMinutes":2,"chatEnabled":true,"chatIntervalSec":90,"language":"vi","llm":{"provider":"","baseUrl":"","model":"","apiKey":"","clearApiKey":true}}`
+	sess.emit("Runtime.bindingCalled", map[string]string{"name": "__agyNotify", "payload": save3})
+	if !waitEvalSince(c3, `"hasApiKey":false`) {
+		t.Fatalf("expected clearApiKey save to push hasApiKey:false")
+	}
+	saved3 := config.Load(cfgDir)
+	if saved3.Companions.LLM.APIKey != "" {
+		t.Fatalf("expected clearApiKey to wipe saved key, got %q", saved3.Companions.LLM.APIKey)
+	}
+
+	// 4. Companion chat trigger pushes pushCompanionChat(...)
+	c4 := evalCount()
+	sess.emit("Runtime.bindingCalled", map[string]string{
+		"name":    "__agyNotify",
+		"payload": `companions:chat:{"event":"stack5","stackHeight":5,"timeOfDay":"night"}`,
+	})
+	if !waitEvalSince(c4, "pushCompanionChat(") {
+		t.Fatalf("expected pushCompanionChat evaluation after companions:chat binding")
+	}
+
+	// 5. Companion test trigger pushes onCompanionTestResult(...)
+	c5 := evalCount()
+	sess.emit("Runtime.bindingCalled", map[string]string{
+		"name":    "__agyNotify",
+		"payload": "companions:test",
+	})
+	if !waitEvalSince(c5, "onCompanionTestResult(") {
+		t.Fatalf("expected onCompanionTestResult evaluation after companions:test binding")
+	}
+
+	// 6. Companion test with candidate JSON patch tests in-memory without mutating config.json
+	c6 := evalCount()
+	sess.emit("Runtime.bindingCalled", map[string]string{
+		"name":    "__agyNotify",
+		"payload": `companions:test:{"llm":{"provider":"gemini","model":"gemini-2.5-flash-lite","apiKey":""}}`,
+	})
+	if !waitEvalSince(c6, "onCompanionTestResult(") {
+		t.Fatalf("expected onCompanionTestResult evaluation for candidate test patch")
+	}
+	afterTest := config.Load(cfgDir)
+	if afterTest.Companions.LLM.Provider != "" {
+		t.Fatalf("companions:test:<json> must not mutate persisted config.json, got provider=%q", afterTest.Companions.LLM.Provider)
 	}
 }

@@ -1464,3 +1464,318 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   color: #dc2626;
   border-color: rgba(220, 38, 38, 0.4);
 }
+
+/* Pixel Companions overlay, hitboxes, speech bubbles & settings popover */
+.agy-companions-host {
+  position: fixed;
+  pointer-events: none;
+  z-index: 35;
+  overflow: visible;
+  user-select: none;
+}
+
+.agy-companions-canvas {
+  display: block;
+  width: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+}
+
+.agy-companion-hitbox {
+  position: absolute;
+  width: 32px;
+  height: 30px;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.agy-companion-hitbox:active {
+  cursor: grabbing;
+}
+
+.agy-companion-tooltip {
+  position: absolute;
+  pointer-events: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 140ms ease;
+  z-index: 40;
+  background: rgba(15, 23, 42, 0.88);
+  color: rgba(248, 250, 252, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.agy-companions-host[data-agy-theme="light"] .agy-companion-tooltip {
+  background: rgba(255, 255, 255, 0.94);
+  color: #1f2937;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+.agy-companion-bubble {
+  position: absolute;
+  pointer-events: none;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  z-index: 45;
+  opacity: 0;
+  transition: opacity 160ms ease;
+  background: rgba(17, 24, 39, 0.92);
+  color: #f8fafc;
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  word-break: break-word;
+}
+
+.agy-companions-host[data-agy-theme="light"] .agy-companion-bubble {
+  background: rgba(255, 255, 255, 0.96);
+  color: #111827;
+  border-color: rgba(124, 58, 237, 0.35);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+}
+
+.agy-companions-gear {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(226, 232, 240, 0.85);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 0.25;
+  transition: opacity 150ms ease, background-color 150ms ease;
+  z-index: 42;
+}
+
+.agy-companions-host[data-agy-theme="light"] .agy-companions-gear {
+  color: rgba(31, 41, 55, 0.82);
+}
+
+.agy-companions-gear:hover {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.2);
+}
+
+.agy-companions-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin-left: 2px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 140ms ease, background-color 140ms ease, filter 140ms ease;
+}
+
+.agy-companions-trigger:hover {
+  opacity: 1;
+  background-color: var(--secondary, var(--agy-pill-hover, rgba(128, 128, 128, 0.14)));
+}
+
+.agy-companions-trigger[data-agy-companions-on="0"] {
+  opacity: 0.38;
+  filter: grayscale(1);
+}
+
+.agy-companions-settings-popover {
+  position: fixed;
+  z-index: 999998;
+  width: 296px;
+  padding: 12px;
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  background: #181a20;
+  color: #e2e8f0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agy-companions-settings-popover[data-agy-theme="light"] {
+  background: #ffffff;
+  color: #1f2937;
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+}
+
+.agy-cs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+}
+
+.agy-cs-title {
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.agy-cs-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.7;
+  padding: 0 4px;
+}
+
+.agy-cs-close:hover {
+  opacity: 1;
+}
+
+.agy-cs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agy-cs-label {
+  opacity: 0.82;
+  white-space: nowrap;
+}
+
+.agy-cs-input {
+  width: 158px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  background: rgba(128, 128, 128, 0.14);
+  color: inherit;
+  border: 1px solid rgba(128, 128, 128, 0.26);
+  outline: none;
+  box-sizing: border-box;
+}
+
+.agy-cs-input:focus {
+  border-color: #a855f7;
+}
+
+.agy-cs-divider {
+  height: 1px;
+  background: rgba(128, 128, 128, 0.2);
+  margin: 2px 0;
+}
+
+.agy-cs-presets,
+.agy-cs-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.agy-cs-quick-actions .agy-cs-preset-btn {
+  flex: 1 1 0;
+  text-align: center;
+  padding: 3px 6px;
+}
+
+.agy-cs-preset-btn,
+.agy-cs-mini-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  cursor: pointer;
+  background: rgba(128, 128, 128, 0.15);
+  color: inherit;
+  border: 1px solid rgba(128, 128, 128, 0.24);
+}
+
+.agy-cs-preset-btn:hover,
+.agy-cs-mini-btn:hover {
+  background: rgba(168, 85, 247, 0.22);
+  border-color: rgba(168, 85, 247, 0.5);
+}
+
+.agy-cs-llm-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agy-cs-key-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 158px;
+}
+
+.agy-cs-key-wrap .agy-cs-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.agy-cs-status {
+  min-height: 15px;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.agy-cs-status[data-state="ok"] {
+  color: #22c55e;
+}
+
+.agy-cs-status[data-state="error"] {
+  color: #ef4444;
+}
+
+.agy-cs-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.agy-cs-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  background: rgba(128, 128, 128, 0.16);
+  color: inherit;
+  border: 1px solid rgba(128, 128, 128, 0.26);
+}
+
+.agy-cs-btn:hover {
+  background: rgba(128, 128, 128, 0.26);
+}
+
+.agy-cs-btn-primary {
+  background: #7c3aed;
+  border-color: #7c3aed;
+  color: #ffffff;
+}
+
+.agy-cs-btn-primary:hover {
+  background: #6d28d9;
+}

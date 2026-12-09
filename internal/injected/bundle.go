@@ -11,6 +11,9 @@ const Version = "0.4.0-go"
 //go:embed composer-ui.css
 var cssText string
 
+//go:embed pixel-companions.js
+var pixelCompanionsJS string
+
 //go:embed composer-ui.js
 var jsText string
 
@@ -20,5 +23,5 @@ func BuildInjectionScript() string {
 	verJSON, _ := json.Marshal(Version)
 	out := strings.Replace(jsText, "__CSS_PLACEHOLDER__", string(cssJSON), 1)
 	out = strings.Replace(out, "__VERSION_PLACEHOLDER__", string(verJSON), 1)
-	return out
+	return pixelCompanionsJS + "\n" + out
 }

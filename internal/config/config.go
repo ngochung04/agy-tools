@@ -20,6 +20,23 @@ type Features struct {
 	ModelPicker         bool `json:"modelPicker"`
 	CodeBlock           bool `json:"codeBlock"`
 	TitlebarQuota       bool `json:"titlebarQuota"`
+	PixelCompanions     bool `json:"pixelCompanions"`
+}
+
+type CompanionLLMConfig struct {
+	Provider string `json:"provider"`
+	BaseURL  string `json:"baseUrl"`
+	Model    string `json:"model"`
+	APIKey   string `json:"apiKey"`
+}
+
+type CompanionConfig struct {
+	DayNightMode    string             `json:"dayNightMode"`
+	IdleMinutes     float64            `json:"idleMinutes"`
+	ChatEnabled     bool               `json:"chatEnabled"`
+	ChatIntervalSec int                `json:"chatIntervalSec"`
+	Language        string             `json:"language"`
+	LLM             CompanionLLMConfig `json:"llm"`
 }
 
 type Thresholds struct {
@@ -28,12 +45,13 @@ type Thresholds struct {
 }
 
 type Config struct {
-	CDPPort        int            `json:"cdpPort"`
-	Features       Features       `json:"features"`
-	GlowMode       string         `json:"glowMode"`
-	ShowExactOnBar bool           `json:"showExactOnBar"`
-	Thresholds     Thresholds     `json:"thresholds"`
-	ModelLimits    map[string]int `json:"modelLimits"`
+	CDPPort        int             `json:"cdpPort"`
+	Features       Features        `json:"features"`
+	GlowMode       string          `json:"glowMode"`
+	ShowExactOnBar bool            `json:"showExactOnBar"`
+	Thresholds     Thresholds      `json:"thresholds"`
+	ModelLimits    map[string]int  `json:"modelLimits"`
+	Companions     CompanionConfig `json:"companions"`
 }
 
 func DefaultConfig() Config {
@@ -51,6 +69,7 @@ func DefaultConfig() Config {
 			ModelPicker:         true,
 			CodeBlock:           true,
 			TitlebarQuota:       true,
+			PixelCompanions:     true,
 		},
 		GlowMode:       "always",
 		ShowExactOnBar: false,
@@ -59,6 +78,14 @@ func DefaultConfig() Config {
 			Critical: 85,
 		},
 		ModelLimits: map[string]int{},
+		Companions: CompanionConfig{
+			DayNightMode:    "auto",
+			IdleMinutes:     2,
+			ChatEnabled:     true,
+			ChatIntervalSec: 45,
+			Language:        "vi",
+			LLM:             CompanionLLMConfig{},
+		},
 	}
 }
 
@@ -131,6 +158,9 @@ func Load(configDir string) Config {
 			if v, ok := fm["titlebarQuota"]; ok {
 				cfg.Features.TitlebarQuota = v
 			}
+			if v, ok := fm["pixelCompanions"]; ok {
+				cfg.Features.PixelCompanions = v
+			}
 		}
 	}
 	if b, ok := raw["glowMode"]; ok {
@@ -166,6 +196,58 @@ func Load(configDir string) Config {
 			}
 		}
 	}
+	if b, ok := raw["companions"]; ok {
+		var cm map[string]json.RawMessage
+		if json.Unmarshal(b, &cm) == nil {
+			if v, ok := cm["dayNightMode"]; ok {
+				var s string
+				if json.Unmarshal(v, &s) == nil && (s == "auto" || s == "day" || s == "night") {
+					cfg.Companions.DayNightMode = s
+				}
+			}
+			if v, ok := cm["idleMinutes"]; ok {
+				var f float64
+				if json.Unmarshal(v, &f) == nil && f >= 0.1 && f <= 120 {
+					cfg.Companions.IdleMinutes = f
+				}
+			}
+			if v, ok := cm["chatEnabled"]; ok {
+				var bv bool
+				if json.Unmarshal(v, &bv) == nil {
+					cfg.Companions.ChatEnabled = bv
+				}
+			}
+			if v, ok := cm["chatIntervalSec"]; ok {
+				var n int
+				if json.Unmarshal(v, &n) == nil && n >= 15 && n <= 3600 {
+					cfg.Companions.ChatIntervalSec = n
+				}
+			}
+			if v, ok := cm["language"]; ok {
+				var s string
+				if json.Unmarshal(v, &s) == nil && (s == "vi" || s == "en") {
+					cfg.Companions.Language = s
+				}
+			}
+			if v, ok := cm["llm"]; ok {
+				var lm map[string]string
+				if json.Unmarshal(v, &lm) == nil {
+					if p, ok := lm["provider"]; ok && (p == "" || p == "openai" || p == "gemini") {
+						cfg.Companions.LLM.Provider = p
+					}
+					if u, ok := lm["baseUrl"]; ok {
+						cfg.Companions.LLM.BaseURL = strings.TrimSpace(u)
+					}
+					if m, ok := lm["model"]; ok {
+						cfg.Companions.LLM.Model = strings.TrimSpace(m)
+					}
+					if k, ok := lm["apiKey"]; ok {
+						cfg.Companions.LLM.APIKey = strings.TrimSpace(k)
+					}
+				}
+			}
+		}
+	}
 
 	return cfg
 }
@@ -180,6 +262,24 @@ func Save(cfg Config, configDir string) (Config, error) {
 	if cfg.ModelLimits == nil {
 		cfg.ModelLimits = map[string]int{}
 	}
+	if cfg.Companions.DayNightMode != "auto" && cfg.Companions.DayNightMode != "day" && cfg.Companions.DayNightMode != "night" {
+		cfg.Companions.DayNightMode = "auto"
+	}
+	if cfg.Companions.IdleMinutes < 0.1 || cfg.Companions.IdleMinutes > 120 {
+		cfg.Companions.IdleMinutes = 2
+	}
+	if cfg.Companions.ChatIntervalSec < 15 || cfg.Companions.ChatIntervalSec > 3600 {
+		cfg.Companions.ChatIntervalSec = 45
+	}
+	if cfg.Companions.Language != "vi" && cfg.Companions.Language != "en" {
+		cfg.Companions.Language = "vi"
+	}
+	if cfg.Companions.LLM.Provider != "" && cfg.Companions.LLM.Provider != "openai" && cfg.Companions.LLM.Provider != "gemini" {
+		cfg.Companions.LLM.Provider = ""
+	}
+	cfg.Companions.LLM.BaseURL = strings.TrimSpace(cfg.Companions.LLM.BaseURL)
+	cfg.Companions.LLM.Model = strings.TrimSpace(cfg.Companions.LLM.Model)
+	cfg.Companions.LLM.APIKey = strings.TrimSpace(cfg.Companions.LLM.APIKey)
 	p := Path(configDir)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return cfg, err
@@ -190,7 +290,7 @@ func Save(cfg Config, configDir string) (Config, error) {
 	}
 	b = append(b, '\n')
 	tmp := fmt.Sprintf("%s.%d.tmp", p, os.Getpid())
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return cfg, err
 	}
 	if err := os.Rename(tmp, p); err != nil {
@@ -316,6 +416,57 @@ func SetKey(cfg *Config, dottedKey string, rawVal string) error {
 			return err
 		}
 		cfg.Features.TitlebarQuota = v
+	case "features.pixelCompanions":
+		v, err := parseBool(rawVal)
+		if err != nil {
+			return err
+		}
+		cfg.Features.PixelCompanions = v
+	case "companions.dayNightMode":
+		v := strings.ToLower(strings.TrimSpace(rawVal))
+		if v != "auto" && v != "day" && v != "night" {
+			return fmt.Errorf("companions.dayNightMode must be auto, day, or night; got %q", rawVal)
+		}
+		cfg.Companions.DayNightMode = v
+	case "companions.idleMinutes":
+		var f float64
+		if _, err := fmt.Sscanf(rawVal, "%f", &f); err != nil || f < 0.1 || f > 120 {
+			return fmt.Errorf("companions.idleMinutes must be between 0.1 and 120; got %q", rawVal)
+		}
+		cfg.Companions.IdleMinutes = f
+	case "companions.chatEnabled":
+		v, err := parseBool(rawVal)
+		if err != nil {
+			return err
+		}
+		cfg.Companions.ChatEnabled = v
+	case "companions.chatIntervalSec":
+		var n int
+		if _, err := fmt.Sscanf(rawVal, "%d", &n); err != nil || n < 15 || n > 3600 {
+			return fmt.Errorf("companions.chatIntervalSec must be between 15 and 3600; got %q", rawVal)
+		}
+		cfg.Companions.ChatIntervalSec = n
+	case "companions.language":
+		v := strings.ToLower(strings.TrimSpace(rawVal))
+		if v != "vi" && v != "en" {
+			return fmt.Errorf("companions.language must be vi or en; got %q", rawVal)
+		}
+		cfg.Companions.Language = v
+	case "companions.llm.provider":
+		v := strings.ToLower(strings.TrimSpace(rawVal))
+		if v != "" && v != "openai" && v != "gemini" && v != "offline" {
+			return fmt.Errorf("companions.llm.provider must be empty/offline, openai, or gemini; got %q", rawVal)
+		}
+		if v == "offline" {
+			v = ""
+		}
+		cfg.Companions.LLM.Provider = v
+	case "companions.llm.baseUrl":
+		cfg.Companions.LLM.BaseURL = strings.TrimSpace(rawVal)
+	case "companions.llm.model":
+		cfg.Companions.LLM.Model = strings.TrimSpace(rawVal)
+	case "companions.llm.apiKey":
+		cfg.Companions.LLM.APIKey = strings.TrimSpace(rawVal)
 	case "thresholds.warn":
 		var f float64
 		if _, err := fmt.Sscanf(rawVal, "%f", &f); err != nil || f < 0 || f > 100 {

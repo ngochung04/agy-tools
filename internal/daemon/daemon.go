@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"agy-composer/internal/cdp"
+	"agy-composer/internal/companions"
 	"agy-composer/internal/config"
 	"agy-composer/internal/injected"
 	"agy-composer/internal/transcript"
@@ -95,6 +97,7 @@ type Daemon struct {
 	discoverTargets func(host string, port int, timeout time.Duration) ([]cdp.Target, error)
 	createSession   func(target cdp.Target) cdp.Session
 	injectionScript string
+	chatter         *companions.Engine
 
 	mu                sync.Mutex
 	cfg               config.Config
@@ -163,6 +166,7 @@ func New(opts Options) *Daemon {
 		discoverTargets: discFn,
 		createSession:   sessFn,
 		injectionScript: script,
+		chatter:         companions.NewEngine(nil),
 		cfg:             cfg,
 		targets:         map[string]*targetEntry{},
 		attaching:       map[string]struct{}{},
@@ -578,10 +582,22 @@ func (d *Daemon) attachTarget(target cdp.Target) {
 
 	session.OnEvent("Runtime.bindingCalled", func(params json.RawMessage) {
 		var p struct {
-			Name string `json:"name"`
+			Name    string `json:"name"`
+			Payload string `json:"payload"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Name == "__agyNotify" && d.isRunning() && session.IsOpen() {
-			go d.syncTarget(entry)
+			switch {
+			case strings.HasPrefix(p.Payload, "companions:chat:"):
+				go d.handleCompanionChat(entry, strings.TrimPrefix(p.Payload, "companions:chat:"))
+			case strings.HasPrefix(p.Payload, "companions:save:"):
+				go d.handleCompanionSave(entry, strings.TrimPrefix(p.Payload, "companions:save:"))
+			case p.Payload == "companions:test":
+				go d.handleCompanionTest(entry, "")
+			case strings.HasPrefix(p.Payload, "companions:test:"):
+				go d.handleCompanionTest(entry, strings.TrimPrefix(p.Payload, "companions:test:"))
+			default:
+				go d.syncTarget(entry)
+			}
 		}
 	})
 
@@ -874,10 +890,39 @@ type slotPayload struct {
 	IsGenerating bool                 `json:"isGenerating"`
 }
 
+type uiCompanionConfig struct {
+	DayNightMode    string  `json:"dayNightMode"`
+	IdleMinutes     float64 `json:"idleMinutes"`
+	ChatEnabled     bool    `json:"chatEnabled"`
+	ChatIntervalSec int     `json:"chatIntervalSec"`
+	Language        string  `json:"language"`
+	Provider        string  `json:"provider"`
+	BaseURL         string  `json:"baseUrl"`
+	Model           string  `json:"model"`
+	HasAPIKey       bool    `json:"hasApiKey"`
+	LLMConfigured   bool    `json:"llmConfigured"`
+}
+
+func buildUICompanionConfig(c config.CompanionConfig) uiCompanionConfig {
+	return uiCompanionConfig{
+		DayNightMode:    c.DayNightMode,
+		IdleMinutes:     c.IdleMinutes,
+		ChatEnabled:     c.ChatEnabled,
+		ChatIntervalSec: c.ChatIntervalSec,
+		Language:        c.Language,
+		Provider:        c.LLM.Provider,
+		BaseURL:         c.LLM.BaseURL,
+		Model:           c.LLM.Model,
+		HasAPIKey:       companions.ResolveAPIKey(c.LLM) != "",
+		LLMConfigured:   companions.IsLLMConfigured(c.LLM),
+	}
+}
+
 type uiConfigPayload struct {
-	Features       config.Features `json:"features"`
-	GlowMode       string          `json:"glowMode"`
-	ShowExactOnBar bool            `json:"showExactOnBar"`
+	Features       config.Features   `json:"features"`
+	GlowMode       string            `json:"glowMode"`
+	ShowExactOnBar bool              `json:"showExactOnBar"`
+	Companions     uiCompanionConfig `json:"companions"`
 }
 
 type updatePayload struct {
@@ -969,6 +1014,7 @@ func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGen
 			Features:       cfg.Features,
 			GlowMode:       cfg.GlowMode,
 			ShowExactOnBar: cfg.ShowExactOnBar,
+			Companions:     buildUICompanionConfig(cfg.Companions),
 		},
 		IsGenerating: isGenerating,
 	}
@@ -986,6 +1032,168 @@ func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGen
 	entry.mu.Unlock()
 
 	_, _ = entry.session.Evaluate("window.__agyComposer?.update("+jsonStr+")", false)
+}
+
+type companionSavePatch struct {
+	PixelCompanions *bool    `json:"pixelCompanions,omitempty"`
+	DayNightMode    *string  `json:"dayNightMode,omitempty"`
+	IdleMinutes     *float64 `json:"idleMinutes,omitempty"`
+	ChatEnabled     *bool    `json:"chatEnabled,omitempty"`
+	ChatIntervalSec *int     `json:"chatIntervalSec,omitempty"`
+	Language        *string  `json:"language,omitempty"`
+	LLM             *struct {
+		Provider    *string `json:"provider,omitempty"`
+		BaseURL     *string `json:"baseUrl,omitempty"`
+		Model       *string `json:"model,omitempty"`
+		APIKey      *string `json:"apiKey,omitempty"`
+		ClearAPIKey bool    `json:"clearApiKey,omitempty"`
+	} `json:"llm,omitempty"`
+}
+
+func (d *Daemon) handleCompanionChat(entry *targetEntry, raw string) {
+	if !entry.session.IsOpen() || d.chatter == nil {
+		return
+	}
+	cfg := d.getConfig()
+	if !cfg.Features.PixelCompanions || !cfg.Companions.ChatEnabled {
+		return
+	}
+	var req companions.ChatRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res := d.chatter.Generate(ctx, cfg.Companions, req, false)
+	if len(res.Lines) == 0 || !entry.session.IsOpen() {
+		return
+	}
+	b, err := json.Marshal(res.Lines)
+	if err != nil {
+		return
+	}
+	_, _ = entry.session.Evaluate("window.__agyComposer?.pushCompanionChat("+string(b)+")", false)
+}
+
+func applyCompanionPatch(cfg config.Config, patch companionSavePatch) config.Config {
+	if patch.PixelCompanions != nil {
+		cfg.Features.PixelCompanions = *patch.PixelCompanions
+	}
+	if patch.DayNightMode != nil {
+		v := strings.ToLower(strings.TrimSpace(*patch.DayNightMode))
+		if v == "auto" || v == "day" || v == "night" {
+			cfg.Companions.DayNightMode = v
+		}
+	}
+	if patch.IdleMinutes != nil && *patch.IdleMinutes >= 0.1 && *patch.IdleMinutes <= 120 {
+		cfg.Companions.IdleMinutes = *patch.IdleMinutes
+	}
+	if patch.ChatEnabled != nil {
+		cfg.Companions.ChatEnabled = *patch.ChatEnabled
+	}
+	if patch.ChatIntervalSec != nil && *patch.ChatIntervalSec >= 15 && *patch.ChatIntervalSec <= 3600 {
+		cfg.Companions.ChatIntervalSec = *patch.ChatIntervalSec
+	}
+	if patch.Language != nil {
+		v := strings.ToLower(strings.TrimSpace(*patch.Language))
+		if v == "vi" || v == "en" {
+			cfg.Companions.Language = v
+		}
+	}
+	if patch.LLM != nil {
+		if patch.LLM.Provider != nil {
+			v := strings.ToLower(strings.TrimSpace(*patch.LLM.Provider))
+			if v == "offline" {
+				v = ""
+			}
+			if v == "" || v == "openai" || v == "gemini" {
+				cfg.Companions.LLM.Provider = v
+			}
+		}
+		if patch.LLM.BaseURL != nil {
+			cfg.Companions.LLM.BaseURL = strings.TrimSpace(*patch.LLM.BaseURL)
+		}
+		if patch.LLM.Model != nil {
+			cfg.Companions.LLM.Model = strings.TrimSpace(*patch.LLM.Model)
+		}
+		if patch.LLM.ClearAPIKey {
+			cfg.Companions.LLM.APIKey = ""
+		} else if patch.LLM.APIKey != nil {
+			if k := strings.TrimSpace(*patch.LLM.APIKey); k != "" {
+				cfg.Companions.LLM.APIKey = k
+			}
+		}
+	}
+	return cfg
+}
+
+func (d *Daemon) handleCompanionTest(entry *targetEntry, rawPatch string) {
+	if !entry.session.IsOpen() || d.chatter == nil {
+		return
+	}
+	cfg := d.getConfig()
+	if strings.TrimSpace(rawPatch) != "" {
+		var patch companionSavePatch
+		if err := json.Unmarshal([]byte(rawPatch), &patch); err == nil {
+			cfg = applyCompanionPatch(cfg, patch)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res := d.chatter.TestLLM(ctx, cfg.Companions)
+	if !entry.session.IsOpen() {
+		return
+	}
+	status := map[string]any{
+		"ok":     res.Err == "",
+		"source": res.Source,
+		"error":  res.Err,
+	}
+	if b, err := json.Marshal(status); err == nil {
+		_, _ = entry.session.Evaluate("window.__agyComposer?.onCompanionTestResult("+string(b)+")", false)
+	}
+	if res.Err == "" && len(res.Lines) > 0 {
+		if lb, err := json.Marshal(res.Lines); err == nil {
+			_, _ = entry.session.Evaluate("window.__agyComposer?.pushCompanionChat("+string(lb)+")", false)
+		}
+	}
+}
+
+func (d *Daemon) handleCompanionSave(entry *targetEntry, raw string) {
+	var patch companionSavePatch
+	if err := json.Unmarshal([]byte(raw), &patch); err != nil {
+		return
+	}
+
+	d.mu.Lock()
+	cfg := applyCompanionPatch(config.Load(d.configDir), patch)
+
+	savedCfg, err := config.Save(cfg, d.configDir)
+	if err != nil {
+		d.mu.Unlock()
+		return
+	}
+	d.cfg = savedCfg
+	if st, statErr := os.Stat(config.Path(d.configDir)); statErr == nil {
+		d.configMtimeNs = st.ModTime().UnixNano()
+	}
+	entries := make([]*targetEntry, 0, len(d.targets))
+	for _, e := range d.targets {
+		entries = append(entries, e)
+	}
+	d.mu.Unlock()
+
+	for _, te := range entries {
+		te.mu.Lock()
+		te.lastSentJSON = ""
+		snap := transcript.Telemetry{}
+		if te.lastSnapshot != nil {
+			snap = *te.lastSnapshot
+		}
+		wasGen := te.wasGenerating
+		te.mu.Unlock()
+		d.pushUpdate(te, snap, wasGen)
+	}
 }
 
 func (d *Daemon) reloadConfigIfChanged() {

@@ -4,6 +4,7 @@ set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 BIN="$ROOT/bin/agy-composer"
 
+
 if [ ! -x "$BIN" ]; then
   GO_BIN=$(command -v go || true)
   if [ -z "$GO_BIN" ] && [ -x "$HOME/.local/go/bin/go" ]; then

@@ -135,6 +135,12 @@
   let nativeHoveringDialog = false;
   let nativePinnedByClick = false;
   let cachedTrajCtx = null;
+  let cachedReduxStore = null;
+  let reduxStoreUnsub = null;
+  let sidebarSyncTimer = null;
+  let cachedStoreSumsRef = null;
+  let cachedStoreExtRef = null;
+  let cachedStoreSidebarActivity = null;
   let modelPickerEnabled = true;
   let modelPickerPopupEl = null;
   let modelPickerFlyoutEl = null;
@@ -666,6 +672,23 @@
     root.appendChild(cachePill);
     root.appendChild(speedPill);
 
+    let companionsBtn = null;
+    if (isMain) {
+      companionsBtn = doc.createElement('button');
+      companionsBtn.type = 'button';
+      companionsBtn.className = 'agy-companions-trigger';
+      companionsBtn.setAttribute('data-agy-own', '1');
+      companionsBtn.setAttribute('data-agy-companions-on', '1');
+      companionsBtn.title = 'Pixel Companions Settings';
+      companionsBtn.textContent = '🐾';
+      companionsBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.__agyPixelCompanions?.toggleSettings(companionsBtn);
+      });
+      root.appendChild(companionsBtn);
+    }
+
     const glow = doc.createElement('div');
     if (isMain) glow.id = 'agy-composer-glow';
     glow.className = 'agy-composer-glow';
@@ -712,6 +735,7 @@
       ringFillEl: ringFill,
       speedPillEl: speedPill,
       speedTextEl: speedText,
+      companionsBtnEl: companionsBtn,
       glowEl: glow,
       composerBox: null,
       modelBtn: null,
@@ -732,6 +756,9 @@
 
   function removeSlotNodes(slot) {
     if (!slot) return;
+    if (slot.slotKey === 'main') {
+      window.__agyPixelCompanions?.sync({ composerBox: null, enabled: false });
+    }
     if (activeNativeDialogSlotKey === slot.slotKey) closeNativeContextPanelIfOpen();
     try { slot.rootEl?.remove(); } catch { /* ignore */ }
     try { slot.glowEl?.remove(); } catch { /* ignore */ }
@@ -1037,6 +1064,21 @@
       slot.glowEl.style.display = showGlow ? 'block' : 'none';
       slot.glowEl.className = isGenerating ? 'agy-composer-glow agy-glow-active' : 'agy-composer-glow';
     }
+
+    if (slot.slotKey === 'main') {
+      const companionsOn = features.pixelCompanions !== false;
+      if (slot.companionsBtnEl) {
+        slot.companionsBtnEl.setAttribute('data-agy-companions-on', companionsOn ? '1' : '0');
+      }
+      window.__agyPixelCompanions?.sync({
+        composerBox: slot.composerBox,
+        theme,
+        enabled: companionsOn,
+        isGenerating,
+        telemetry,
+        config: cfg.companions || {},
+      });
+    }
   }
 
   function syncRootAttributes(theme, sidebarEnabled, glowEnabled, pickerEnabled = true, cbEnabled = true) {
@@ -1288,6 +1330,120 @@
     }
   }
 
+  function isSwarmWorkerSpec(spec) {
+    if (!spec || typeof spec !== 'object') return false;
+    const tn = String(spec.typeName || '').toLowerCase().trim();
+    const rl = String(spec.role || '').toLowerCase().trim();
+    return tn === 'worker' || tn.startsWith('teamwork_preview_') || rl.startsWith('swarm worker');
+  }
+
+  function isRunningSummaryStatus(status) {
+    // Proto enum CascadeRunStatus: UNSPECIFIED=0, IDLE=1, RUNNING=2, CANCELING=3, BUSY=4
+    return (
+      status === 2 ||
+      status === 4 ||
+      status === 'CASCADE_RUN_STATUS_RUNNING' ||
+      status === 'CASCADE_RUN_STATUS_BUSY'
+    );
+  }
+
+  function isSideQuestionTrajectoryType(t) {
+    // Proto enum CortexTrajectoryType: SIDE_QUESTION=22
+    return t === 22 || t === 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION';
+  }
+
+  function extractSidebarActivityFromSummaries(summaries, externalSummaries) {
+    const sideHasSet = new Set();
+    const sideRunningSet = new Set();
+    const sideToParent = new Map();
+    const swarmByParent = {};
+    const entries = [];
+    const seen = new Set();
+
+    for (const src of [summaries, externalSummaries]) {
+      if (!src || typeof src !== 'object') continue;
+      for (const [id, s] of Object.entries(src)) {
+        if (!id || !s || typeof s !== 'object' || seen.has(id)) continue;
+        seen.add(id);
+        entries.push([id, s]);
+        const sq = s.annotations?.sideQuestionCascadeIds;
+        if (Array.isArray(sq) && sq.length > 0) {
+          sideHasSet.add(id);
+          for (const sid of sq) {
+            if (sid) sideToParent.set(sid, id);
+          }
+        }
+      }
+    }
+
+    for (const [id, s] of entries) {
+      if (isSideQuestionTrajectoryType(s.trajectoryType)) {
+        const pid =
+          sideToParent.get(id) ||
+          String(s.trajectoryMetadata?.parentConversationId || s.trajectoryMetadata?.rootConversationId || '').trim();
+        if (pid && pid !== id) {
+          sideHasSet.add(pid);
+          if (!s.killed && isRunningSummaryStatus(s.status)) {
+            sideRunningSet.add(pid);
+          }
+        }
+        continue;
+      }
+
+      const spec = s.trajectoryMetadata?.subagentSpec;
+      if (!isSwarmWorkerSpec(spec)) continue;
+      const pid = String(
+        s.trajectoryMetadata?.rootConversationId || s.trajectoryMetadata?.parentConversationId || '',
+      ).trim();
+      if (!pid || pid === id) continue;
+      const st = swarmByParent[pid] || { total: 0, running: 0 };
+      st.total++;
+      if (!s.killed && (isRunningSummaryStatus(s.status) || Boolean(s.notFullyIdle))) {
+        st.running++;
+      }
+      swarmByParent[pid] = st;
+    }
+
+    return {
+      sideHasIds: [...sideHasSet],
+      sideRunningIds: [...sideRunningSet],
+      swarmByParent,
+    };
+  }
+
+  function mergeSwarmMaps(storeMap, rpcMap) {
+    const hasStore = storeMap && typeof storeMap === 'object';
+    const hasRpc = rpcMap && typeof rpcMap === 'object';
+    if (!hasStore && !hasRpc) return null;
+    const out = {};
+    if (hasStore) {
+      for (const [pid, info] of Object.entries(storeMap)) {
+        if (!pid || !info) continue;
+        const total = Number.isFinite(info.total) && info.total > 0 ? Math.floor(info.total) : 0;
+        const running = Number.isFinite(info.running) && info.running > 0 ? Math.floor(info.running) : 0;
+        if (total > 0 || running > 0) {
+          out[pid] = { total: Math.max(total, running), running };
+        }
+      }
+    }
+    if (hasRpc) {
+      for (const [pid, info] of Object.entries(rpcMap)) {
+        if (!pid || !info) continue;
+        const total = Number.isFinite(info.total) && info.total > 0 ? Math.floor(info.total) : 0;
+        const running = Number.isFinite(info.running) && info.running > 0 ? Math.floor(info.running) : 0;
+        if (total <= 0 && running <= 0) continue;
+        const prev = out[pid];
+        if (prev) {
+          prev.total = Math.max(prev.total, total, running);
+          prev.running = Math.max(prev.running, running);
+        } else {
+          out[pid] = { total: Math.max(total, running), running };
+        }
+      }
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  }
+
   function renderSidebar(theme, enabled, glowEnabled = true, sideRunningIds = null, sideHasIds = null, swarmByParent = null) {
     syncRootAttributes(theme, enabled, glowEnabled, modelPickerEnabled, codeBlockEnabled);
     const rows = queryAllByTestId(doc.body, 'conversation-row-sidebar');
@@ -1304,8 +1460,18 @@
       return;
     }
 
-    const { runningSet: sideRunningSet, hasSet: sideHasSet } = computeActiveSideSets(sideRunningIds, sideHasIds);
-    const swarmMap = swarmByParent && typeof swarmByParent === 'object' ? swarmByParent : null;
+    const storeAct = readStoreSidebarActivity();
+    const mergedSideRunning =
+      storeAct && storeAct.sideRunningIds.length > 0
+        ? [...(Array.isArray(sideRunningIds) ? sideRunningIds : []), ...storeAct.sideRunningIds]
+        : sideRunningIds;
+    const mergedSideHas =
+      storeAct && storeAct.sideHasIds.length > 0
+        ? [...(Array.isArray(sideHasIds) ? sideHasIds : []), ...storeAct.sideHasIds]
+        : sideHasIds;
+
+    const { runningSet: sideRunningSet, hasSet: sideHasSet } = computeActiveSideSets(mergedSideRunning, mergedSideHas);
+    const swarmMap = mergeSwarmMaps(storeAct?.swarmByParent, swarmByParent);
 
     for (const row of rows) {
       ensureSidebarPinButton(row);
@@ -4456,6 +4622,91 @@
     return null;
   }
 
+  function getReduxStore() {
+    if (cachedReduxStore && typeof cachedReduxStore.getState === 'function') {
+      return cachedReduxStore;
+    }
+    try {
+      const root = doc.getElementById('root') || doc.body?.firstElementChild;
+      if (!root) return null;
+      const fk = Object.keys(root).find(
+        (k) => k.startsWith('__reactContainer') || k.startsWith('__reactFiber'),
+      );
+      if (!fk) return null;
+      let start = root[fk];
+      if (start && start.current) start = start.current;
+      const seen = new Set();
+      const q = [start];
+      let visited = 0;
+      while (q.length && visited < 4000) {
+        const n = q.shift();
+        if (!n || seen.has(n)) continue;
+        seen.add(n);
+        visited++;
+        const candidate = n.memoizedProps?.value?.store || n.memoizedProps?.store;
+        if (candidate && typeof candidate.getState === 'function') {
+          const st = candidate.getState();
+          if (st && typeof st === 'object' && st.trajectorySummaries) {
+            cachedReduxStore = candidate;
+            if (!reduxStoreUnsub && typeof candidate.subscribe === 'function') {
+              reduxStoreUnsub = candidate.subscribe(() => {
+                try {
+                  const ts = cachedReduxStore?.getState?.()?.trajectorySummaries;
+                  if (!ts) return;
+                  if (ts.summaries === cachedStoreSumsRef && ts.externalSummaries === cachedStoreExtRef) return;
+                  if (sidebarSyncTimer) return;
+                  sidebarSyncTimer = window.setTimeout(() => {
+                    sidebarSyncTimer = null;
+                    const cfg = lastPayload?.config || {};
+                    const features = cfg.features || {};
+                    const glowEnabled = features.glow !== false && (cfg.glowMode || 'always') !== 'off';
+                    renderSidebar(
+                      detectTheme(),
+                      features.sidebar !== false,
+                      glowEnabled,
+                      lastPayload?.sideRunningParentIds,
+                      lastPayload?.sideHasParentIds,
+                      lastPayload?.swarmByParent,
+                    );
+                  }, 150);
+                } catch {
+                  // ignore store listener errors
+                }
+              });
+            }
+            return cachedReduxStore;
+          }
+        }
+        if (n.child) q.push(n.child);
+        if (n.sibling) q.push(n.sibling);
+      }
+    } catch {
+      // ignore fiber read errors
+    }
+    return null;
+  }
+
+  function readStoreSidebarActivity() {
+    const store = getReduxStore();
+    if (!store) return null;
+    try {
+      const ts = store.getState()?.trajectorySummaries;
+      if (!ts || typeof ts !== 'object') return null;
+      const sums = ts.summaries || null;
+      const ext = ts.externalSummaries || null;
+      if (cachedStoreSidebarActivity && sums === cachedStoreSumsRef && ext === cachedStoreExtRef) {
+        return cachedStoreSidebarActivity;
+      }
+      const activity = extractSidebarActivityFromSummaries(sums, ext);
+      cachedStoreSumsRef = sums;
+      cachedStoreExtRef = ext;
+      cachedStoreSidebarActivity = activity;
+      return activity;
+    } catch {
+      return null;
+    }
+  }
+
   function extractContextUsageFromState(st) {
     const u = st?.contextWindowUsage;
     if (!u || !(u.maxContextTokens > 0)) return null;
@@ -4595,6 +4846,18 @@
       window.clearTimeout(remountTimer);
       remountTimer = null;
     }
+    if (sidebarSyncTimer) {
+      window.clearTimeout(sidebarSyncTimer);
+      sidebarSyncTimer = null;
+    }
+    if (typeof reduxStoreUnsub === 'function') {
+      try {
+        reduxStoreUnsub();
+      } catch {
+        // ignore
+      }
+      reduxStoreUnsub = null;
+    }
     clearNativeCloseTimer();
     closeModelPicker();
     unbindModelPickerEvents();
@@ -4639,12 +4902,15 @@
       '#agy-model-picker-popup',
       '#agy-model-picker-flyout',
       '#agy-model-picker-tooltip',
+      '#agy-pixel-companions-host',
+      '#agy-companions-settings-popover',
       '#agy-composer-style',
     ]) {
       for (const el of doc.querySelectorAll(sel)) {
         el.remove();
       }
     }
+    window.__agyPixelCompanions?.destroy();
     styleEl = null;
     lastHostSig = '';
     activeNativeDialogSlotKey = null;
@@ -4653,6 +4919,10 @@
     nativeHoveringDialog = false;
     nativePinnedByClick = false;
     cachedTrajCtx = null;
+    cachedReduxStore = null;
+    cachedStoreSumsRef = null;
+    cachedStoreExtRef = null;
+    cachedStoreSidebarActivity = null;
     if (window.__agyHiddenProjects) {
       window.__agyHiddenProjects = new Set();
     }
@@ -4662,6 +4932,12 @@
   window.__agyComposer = {
     version: VERSION,
     update: render,
+    pushCompanionChat(lines) {
+      window.__agyPixelCompanions?.pushChat(lines);
+    },
+    onCompanionTestResult(res) {
+      window.__agyPixelCompanions?.onTestResult(res);
+    },
     getHostState() {
       mountIfNeeded();
       return computeHostSnapshot();
@@ -4683,11 +4959,17 @@
       findMatchingQuotaGroup,
       formatTitlebarQuotaSummary,
     },
+    _debugSidebar: {
+      isSwarmWorkerSpec,
+      extractSidebarActivityFromSummaries,
+      mergeSwarmMaps,
+    },
     destroy,
   };
 
   mountIfNeeded();
   syncRootAttributes(detectTheme(), true, true, true, true);
+  renderSidebar(detectTheme(), true, true);
   bindModelPickerEvents();
   attachCodeBlockEditors();
   renderUserMessageCodeBlocks();
