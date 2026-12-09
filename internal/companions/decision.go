@@ -19,7 +19,7 @@ const (
 	defaultDecisionModel     = "gemini-decision-1"
 	minDecisionInterval      = 20 * time.Second
 	minDecisionEventCooldown = 8 * time.Second
-	decisionTowerThreshold   = 0.62
+	decisionTowerThreshold   = 0.78
 	decisionChatThreshold    = 0.60
 )
 
@@ -157,7 +157,7 @@ func buildDecisionPayload(req DecisionRequest, model string) map[string]any {
 		"questions": map[string]any{
 			"build_tower": map[string]any{
 				"type":         "noul",
-				"instructions": "Is this an exciting or playful moment for the 5 pixel companions to rally and build a 5-high tower together?",
+				"instructions": "Is this a rare celebratory moment (like finishing a big task, compaction, or high speed) where all 5 companions should rally into a 5-high tower? Answer No during normal routine coding so they roam freely.",
 			},
 			"should_chat": map[string]any{
 				"type":         "noul",

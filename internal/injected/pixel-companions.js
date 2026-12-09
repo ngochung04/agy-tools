@@ -688,7 +688,8 @@
   let dragVx = 0;
   let dragVy = 0;
   let lastSocialAt = 0;
-  let nextAutoStackAt = lastActivityAt + 14000;
+  let nextAutoStackAt = lastActivityAt + 75000;
+  let stackCooldownUntil = lastActivityAt + 45000;
   let nextDecisionAt = lastActivityAt + 12000;
   let towerHoldUntil = 0;
   let hoverTargetPet = null;
@@ -898,7 +899,7 @@
   function applyDecision(plan) {
     if (!plan || !enabled || isDozing) return;
     const now = nowMs();
-    if (plan.buildTower && getMaxStackHeight() < MAX_STACK) {
+    if (plan.buildTower && getMaxStackHeight() < MAX_STACK && now >= stackCooldownUntil) {
       nextAutoStackAt = now;
     }
     if (plan.actions && typeof plan.actions === 'object') {
@@ -908,7 +909,13 @@
         if (!decided) continue;
         const chainLen = getStackChain(getStackRoot(pet)).length;
         if (decided === 'climb' && !pet.parentId && !getChild(pet) && getMaxStackHeight() < MAX_STACK) {
-          nextAutoStackAt = now;
+          if (now >= stackCooldownUntil && getMaxStackHeight() >= 2) {
+            nextAutoStackAt = now;
+          } else {
+            pet.action = 'backflip';
+            pet.actionTick = 0;
+            pet.actionTimer = 24;
+          }
         } else if (decided === 'trick') {
           triggerPetTrick(pet);
         } else if (decided === 'dance') {
@@ -2056,11 +2063,12 @@
                 spawnConfettiBurst(pet.x + SPRITE_W / 2, pet.y, 18);
                 spawnRing(pet.x + SPRITE_W / 2, pet.y + 10, '#a855f7');
                 setPetEmote(pet, '🌈', 54);
-                towerHoldUntil = now + 26000 + Math.random() * 12000;
-                nextAutoStackAt = now + 48000 + Math.random() * 20000;
+                towerHoldUntil = now + 18000 + Math.random() * 8000;
+                stackCooldownUntil = now + 150000 + Math.random() * 90000;
+                nextAutoStackAt = stackCooldownUntil;
                 requestCompanionChat('stack5', { actor: pet.id });
               } else {
-                towerHoldUntil = now + 22000 + Math.random() * 10000;
+                towerHoldUntil = now + 16000 + Math.random() * 8000;
                 requestCompanionChat('self_stack', { actor: pet.id, detail: `height_${newHeight}` });
               }
               saveState();
@@ -2226,8 +2234,8 @@
         if (tallestChain && tallestChain.every((m) => now >= (m.stayUntil || 0))) {
           const top = tallestChain[tallestChain.length - 1];
           top.parentId = null;
-          top.vx = (Math.random() < 0.5 ? -1 : 1) * 2.8;
-          top.vy = -6.2;
+          top.vx = (Math.random() < 0.5 ? -1 : 1) * (3.2 + Math.random() * 1.4);
+          top.vy = -6.5;
           top.action = 'backflip';
           top.actionTick = 0;
           top.actionTimer = 24;
@@ -2236,13 +2244,14 @@
           requestCompanionChat('dismount', { actor: top.id });
           if (tallestChain.length <= 2) {
             towerHoldUntil = 0;
-            nextAutoStackAt = now + 22000 + Math.random() * 16000;
+            stackCooldownUntil = now + 150000 + Math.random() * 90000;
+            nextAutoStackAt = stackCooldownUntil;
           } else {
-            towerHoldUntil = now + 3500 + Math.random() * 2500;
+            towerHoldUntil = now + 2800 + Math.random() * 2000;
           }
           saveState();
         }
-      } else if (maxH < MAX_STACK && now >= nextAutoStackAt) {
+      } else if (maxH < MAX_STACK && now >= nextAutoStackAt && (maxH >= 2 || now >= stackCooldownUntil)) {
         const snapshot = pets.map((p) => ({
           id: p.id,
           parentId: p.parentId,
