@@ -220,6 +220,16 @@ var offlineBankVI = map[string][]scriptTemplate{
 			{Pet: "shiba", Text: "Không sao hết, fix một phát là xanh lại ngay!"},
 		},
 	},
+	"boost": {
+		{
+			{Pet: "shiba", Text: "Bật chế độ /boost rồi! Hào quang tối đa!"},
+			{Pet: "cat", Text: "Năng lượng tràn trề, bung hết sức thôi!"},
+		},
+		{
+			{Pet: "owl", Text: "Deep-thinking Boost kích hoạt — để tụi mình tiếp sức."},
+			{Pet: "bunny", Text: "Tia sét lấp lánh đẹp quá đi~"},
+		},
+	},
 	"periodic": {
 		{
 			{Pet: "frog", Text: "Ngồi nhìn bạn gõ code mà buồn ngủ ghê..."},
@@ -438,6 +448,12 @@ var offlineBankEN = map[string][]scriptTemplate{
 		{
 			{Pet: "bunny", Text: "Uh-oh, hit a snag—you've got this!"},
 			{Pet: "shiba", Text: "Shake it off, next run goes green!"},
+		},
+	},
+	"boost": {
+		{
+			{Pet: "shiba", Text: "/boost engaged! Maximum power-up aura!"},
+			{Pet: "cat", Text: "Overclocking the aurora energy—let's go!"},
 		},
 	},
 	"periodic": {

@@ -71,6 +71,7 @@ type State struct {
 	CompactionCount     int
 	LastStepKind        string
 	ErrorCount          int
+	BoostCount          int
 	PrevStepTsMs        *int64
 	PrevStepType        string
 	PendingPlanner      *PendingPlanner
@@ -96,6 +97,7 @@ type Telemetry struct {
 	CompactionCount     int      `json:"compactionCount"`
 	LastStepKind        string   `json:"lastStepKind,omitempty"`
 	ErrorCount          int      `json:"errorCount,omitempty"`
+	BoostCount          int      `json:"boostCount,omitempty"`
 	HasData             bool     `json:"hasData"`
 	UpdatedAt           int64    `json:"updatedAt"`
 }
@@ -117,6 +119,8 @@ type stepMeta struct {
 	CacheReadTokens     *int   `json:"cache_read_tokens"`
 	CacheCreationTokens *int   `json:"cache_creation_tokens"`
 	OutputTokens        *int   `json:"output_tokens"`
+	Content             string `json:"content"`
+	IsBoost             bool   `json:"-"`
 }
 
 func NewEmptyState(convID string) State {
@@ -214,6 +218,13 @@ func parseStepMetaFromPrefix(line []byte) (stepMeta, bool) {
 	if v, ok := extractFastIntField(line, "output_tokens"); ok {
 		m.OutputTokens = &v
 	}
+	if typ == "USER_INPUT" {
+		if v, ok := extractFastStringField(line, "content"); ok {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "/boost") {
+				m.IsBoost = true
+			}
+		}
+	}
 	return m, true
 }
 
@@ -233,6 +244,9 @@ func applyStepMeta(state *State, obj *stepMeta, nowMs int64, liveStartMs *int64,
 		state.LastStepKind = "tool"
 	} else if stepType == "USER_INPUT" {
 		state.LastStepKind = "user"
+		if obj.IsBoost || strings.HasPrefix(strings.ToLower(strings.TrimSpace(obj.Content)), "/boost") {
+			state.BoostCount++
+		}
 	}
 	if st := strings.ToUpper(strings.TrimSpace(obj.Status)); st == "ERROR" || st == "FAILED" {
 		state.ErrorCount++
@@ -510,6 +524,7 @@ func ComputeTelemetryWithApp(state State, uiModelLabel string, cfg config.Config
 		CompactionCount:     state.CompactionCount,
 		LastStepKind:        state.LastStepKind,
 		ErrorCount:          state.ErrorCount,
+		BoostCount:          state.BoostCount,
 		HasData:             hasData,
 		UpdatedAt:           state.UpdatedAtMs,
 	}

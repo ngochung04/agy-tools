@@ -449,6 +449,9 @@
   let lastSpeedBurstSent = false;
   let lastCompactionCount = -1;
   let lastErrorCount = -1;
+  let lastBoostCount = -1;
+  let boostAuraUntil = 0;
+  let activeSwarmCount = 0;
   let lastStepKind = '';
   let lastModelName = '';
   let lastSwarmRunning = 0;
@@ -2357,6 +2360,58 @@
 
     drawProps(isNight);
 
+    // Boost power-up aura glow beneath companions when /boost is active
+    const nowFrame = nowMs();
+    const boostActive = boostAuraUntil > nowFrame;
+    if (boostActive && !isDozing) {
+      for (const pet of pets) {
+        const pulse = 0.22 + Math.sin(tick * 0.35 + pet.zzzPhase) * 0.1;
+        ctx.fillStyle = `rgba(250, 204, 21, ${pulse.toFixed(2)})`;
+        ctx.fillRect(Math.round(pet.x - 2), Math.round(pet.y - 2), SPRITE_W + 4, SPRITE_H + 2);
+      }
+      if (tick % 4 === 0) {
+        const p = pets[tick % pets.length];
+        spawnParticle({
+          shape: Math.random() < 0.5 ? 'star' : 'dot',
+          x: p.x + SPRITE_W / 2 + (Math.random() - 0.5) * 16,
+          y: p.y + SPRITE_H - 4,
+          vx: (Math.random() - 0.5) * 0.5,
+          vy: -1.1 - Math.random() * 0.7,
+          life: 16,
+          color: Math.random() < 0.5 ? '#facc15' : '#c084fc',
+        });
+      }
+    }
+
+    // Animated pixel bees orbiting the habitat while /swarm or /teamwork workers are running
+    if (activeSwarmCount > 0 && !isDozing) {
+      const beeCount = Math.min(5, activeSwarmCount);
+      for (let i = 0; i < beeCount; i++) {
+        const phase = tick * 0.09 + i * 1.45;
+        const bx = Math.round(W * (0.14 + 0.72 * ((Math.sin(phase * 0.7 + i) + 1) / 2)));
+        const by = Math.round(STAGE_H - 48 - Math.sin(phase * 1.8) * 14 - (i % 2) * 8);
+        const wingUp = (tick + i) % 4 < 2;
+        // Fluttering white wings
+        px(bx + 1, by - (wingUp ? 2 : 1), 2, 2, 'rgba(248, 250, 252, 0.92)');
+        px(bx + 4, by - (wingUp ? 2 : 1), 2, 2, 'rgba(248, 250, 252, 0.92)');
+        // Yellow-black striped pixel bee body
+        px(bx, by, 7, 4, '#facc15');
+        px(bx + 2, by, 1.5, 4, '#1f2937');
+        px(bx + 5, by, 1.5, 4, '#1f2937');
+        if (tick % 10 === i) {
+          spawnParticle({
+            shape: 'dot',
+            x: bx,
+            y: by + 2,
+            vx: -0.3,
+            vy: 0.15,
+            life: 12,
+            color: 'rgba(250, 204, 21, 0.7)',
+          });
+        }
+      }
+    }
+
     const pos = computePositions();
     if (dragPet && hoverTargetPet) {
       const chain = getStackChain(getStackRoot(hoverTargetPet));
@@ -3057,6 +3112,22 @@
     }
     lastErrorCount = errCount;
 
+    const boostCount = Number.isFinite(telemetry.boostCount) ? Math.floor(telemetry.boostCount) : 0;
+    if (lastBoostCount >= 0 && boostCount > lastBoostCount) {
+      markActivity(true);
+      boostAuraUntil = nowMs() + 25000;
+      for (const pet of pets) {
+        if (pet !== dragPet) {
+          pet.hopOffset = 10;
+          setPetEmote(pet, '⚡', 44);
+          spawnRing(pet.x + SPRITE_W / 2, pet.y + 12, '#facc15');
+        }
+      }
+      requestCompanionChat('boost');
+      requestCompanionDecision('boost');
+    }
+    lastBoostCount = boostCount;
+
     const stepKind = typeof telemetry.lastStepKind === 'string' ? telemetry.lastStepKind : '';
     if (nextGen && stepKind === 'tool' && lastStepKind !== 'tool') {
       requestCompanionChat('tool_running');
@@ -3089,8 +3160,20 @@
     const sig = opts.agentSignals || null;
     if (sig) {
       const sw = Number(sig.swarmRunning) || 0;
+      activeSwarmCount = sw;
       if (sw > 0 && lastSwarmRunning === 0) {
         markActivity(true);
+        for (const pet of pets) {
+          if (pet !== dragPet) {
+            pet.hopOffset = 7;
+            if (!pet.parentId) {
+              pet.action = 'dance';
+              pet.actionTick = 0;
+              pet.actionTimer = 44;
+            }
+            setPetEmote(pet, '🐝', 42);
+          }
+        }
         requestCompanionChat('swarm_running', { detail: `${sw}_workers` });
         requestCompanionDecision('swarm_running');
       }
