@@ -388,6 +388,9 @@
   let ctx = null;
   let tooltipEl = null;
   let bubbleEl = null;
+  let bubbleBadgeEl = null;
+  let bubbleTextEl = null;
+  let bubbleShimmerEl = null;
   let gearEl = null;
   let settingsPopoverEl = null;
   let settingsStatusEl = null;
@@ -407,9 +410,24 @@
   let observedAnchorBox = null;
   let resizeObs = null;
   let rafId = 0;
+  let loopTimerId = 0;
   let lastFrameAt = 0;
   let rectSyncAt = 0;
   let tick = 0;
+
+  const BUBBLE_ICONS = {
+    cat: '✦',
+    shiba: '⚡',
+    frog: '🫧',
+    owl: '★',
+    bunny: '✿',
+  };
+  const spriteCache = new Map();
+  let propsCacheCanvas = null;
+  let propsCacheW = 0;
+  let propsCacheNight = null;
+  const posCache = new Map();
+  const sortedPets = [];
 
   let W = 0;
   let hostLeft = 0;
@@ -706,6 +724,7 @@
   let cachedBubbleH = 28;
   let lastBubbleX = -9999;
   let lastBubbleY = -9999;
+  let lastBubbleTailX = -9999;
   let lastRawRectSig = '';
   let cachedAnchor = null;
   const hitboxCache = new Map();
@@ -974,17 +993,29 @@
     }
     activeSpeech = speechQueue.shift();
     if (bubbleEl) {
-      const pet = getPetById(activeSpeech.pet);
-      bubbleEl.textContent = (pet ? `${pet.name}: ` : '') + activeSpeech.text;
+      if (bubbleBadgeEl) {
+        bubbleBadgeEl.textContent = BUBBLE_ICONS[activeSpeech.pet] || '✦';
+      }
+      if (bubbleTextEl) {
+        bubbleTextEl.textContent = activeSpeech.text;
+      } else {
+        bubbleEl.textContent = activeSpeech.text;
+      }
+      if (bubbleShimmerEl) {
+        bubbleShimmerEl.style.display = activeSpeech.pet === 'cat' ? 'block' : 'none';
+      }
       bubbleEl.setAttribute('data-agy-pet', activeSpeech.pet);
       const maxW = Math.min(220, Math.max(120, (W > 0 ? W : 400) - 24));
       bubbleEl.style.maxWidth = `${maxW}px`;
-      bubbleEl.style.display = 'block';
+      bubbleEl.classList.remove('agy-bubble-enter');
+      bubbleEl.style.display = 'inline-flex';
       bubbleEl.style.opacity = '1';
       cachedBubbleW = bubbleEl.offsetWidth || 150;
       cachedBubbleH = bubbleEl.offsetHeight || 28;
+      bubbleEl.classList.add('agy-bubble-enter');
       lastBubbleX = -9999;
       lastBubbleY = -9999;
+      lastBubbleTailX = -9999;
       positionActiveBubble();
     }
     speechTimer = setTimeout(advanceSpeech, activeSpeech.durationMs);
@@ -996,11 +1027,18 @@
     if (!pet) return;
     const cx = pet.x + SPRITE_W / 2;
     const left = Math.max(6, Math.min(W - cachedBubbleW - 6, Math.round(cx - cachedBubbleW / 2)));
-    const top = Math.max(4, Math.round(pet.y - cachedBubbleH - 8));
+    const top = Math.max(4, Math.round(pet.y - cachedBubbleH - 10));
     if (left !== lastBubbleX || top !== lastBubbleY) {
       lastBubbleX = left;
       lastBubbleY = top;
       bubbleEl.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+    }
+    const tailX = Math.max(10, Math.min(Math.max(10, cachedBubbleW - 18), Math.round(cx - left - 4)));
+    if (tailX !== lastBubbleTailX) {
+      lastBubbleTailX = tailX;
+      if (typeof bubbleEl.style.setProperty === 'function') {
+        bubbleEl.style.setProperty('--agy-tail-x', `${tailX}px`);
+      }
     }
   }
 
@@ -1033,6 +1071,18 @@
     bubbleEl = doc.createElement('div');
     bubbleEl.className = 'agy-companion-bubble';
     bubbleEl.style.display = 'none';
+    bubbleShimmerEl = doc.createElement('span');
+    bubbleShimmerEl.className = 'agy-bubble-shimmer';
+    const shimmerBar = doc.createElement('span');
+    shimmerBar.className = 'agy-bubble-shimmer-bar';
+    bubbleShimmerEl.appendChild(shimmerBar);
+    bubbleBadgeEl = doc.createElement('span');
+    bubbleBadgeEl.className = 'agy-bubble-badge';
+    bubbleTextEl = doc.createElement('span');
+    bubbleTextEl.className = 'agy-bubble-text';
+    bubbleEl.appendChild(bubbleShimmerEl);
+    bubbleEl.appendChild(bubbleBadgeEl);
+    bubbleEl.appendChild(bubbleTextEl);
     hostEl.appendChild(bubbleEl);
 
     gearEl = doc.createElement('button');
@@ -1285,12 +1335,14 @@
       hostEl.style.height = `${STAGE_H}px`;
 
       if (canvasEl && ctx) {
-        dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-        canvasEl.width = Math.round(W * dpr);
-        canvasEl.height = Math.round(STAGE_H * dpr);
+        // Pixel-art sprites use P=2 + image-rendering: pixelated, so dpr=1 saves 4x GPU fill/clear bandwidth
+        dpr = 1;
+        canvasEl.width = W;
+        canvasEl.height = STAGE_H;
         canvasEl.style.width = `${W}px`;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.imageSmoothingEnabled = false;
+        propsCacheW = 0;
       }
 
       if (!stateRestored) {
@@ -1456,12 +1508,17 @@
 
   // --- Pixel rendering ---
 
+  function pxOn(targetCtx, x, y, w, h, color) {
+    targetCtx.fillStyle = color;
+    targetCtx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+  }
+
   function px(x, y, w, h, color) {
     ctx.fillStyle = color;
     ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
   }
 
-  function drawGrid(grid, palette, ox, oy, flipX) {
+  function drawGridOn(targetCtx, grid, palette, ox, oy, flipX) {
     const cols = grid[0].length;
     for (let r = 0; r < grid.length; r++) {
       const row = grid[r];
@@ -1471,14 +1528,28 @@
         const col = palette[ch];
         if (!col) continue;
         const drawC = flipX ? (cols - 1 - c) : c;
-        ctx.fillStyle = col;
-        ctx.fillRect(Math.round(ox + drawC * P), Math.round(oy + r * P), P, P);
+        targetCtx.fillStyle = col;
+        targetCtx.fillRect(Math.round(ox + drawC * P), Math.round(oy + r * P), P, P);
       }
     }
   }
 
-  function drawProps(isNight) {
-    const t = tick;
+  function drawGrid(grid, palette, ox, oy, flipX) {
+    drawGridOn(ctx, grid, palette, ox, oy, flipX);
+  }
+
+  const MOON_GRID = [
+    '..YYYY..',
+    '.YYYY...',
+    'YYYY....',
+    'YYY.....',
+    'YYYY....',
+    '.YYYYY..',
+    '..YYYY..',
+  ];
+  const MOON_PAL = { Y: '#fef08a' };
+
+  function drawPropsStatic(targetCtx, isNight) {
     for (const prop of PROPS) {
       const cx = Math.round(prop.fx * W);
       const bx = cx - Math.round(prop.w / 2);
@@ -1488,25 +1559,166 @@
         case 'sky-orb': {
           const ox = cx - 8, oy = by - 44;
           if (!isNight) {
+            pxOn(targetCtx, ox + 3, oy + 3, 10, 10, '#fbbf24');
+            pxOn(targetCtx, ox + 5, oy + 5, 6, 6, '#fef08a');
+          } else {
+            drawGridOn(targetCtx, MOON_GRID, MOON_PAL, ox, oy, false);
+          }
+          break;
+        }
+        case 'cottage': {
+          const x = bx, y = by - 26;
+          pxOn(targetCtx, x + 20, y - 4, 4, 8, isNight ? '#475569' : '#94a3b8');
+          const roof = isNight ? '#4c1d95' : '#e11d48';
+          pxOn(targetCtx, x + 4, y, 22, 4, roof);
+          pxOn(targetCtx, x + 2, y + 4, 26, 4, roof);
+          pxOn(targetCtx, x, y + 8, 30, 2, isNight ? '#3b0764' : '#be123c');
+          pxOn(targetCtx, x + 3, y + 10, 24, 16, isNight ? '#334155' : '#fef3c7');
+          pxOn(targetCtx, x + 6, y + 16, 6, 10, isNight ? '#78350f' : '#b45309');
+          pxOn(targetCtx, x + 15, y + 14, 8, 6, isNight ? '#fde047' : '#38bdf8');
+          pxOn(targetCtx, x + 18, y + 14, 2, 6, isNight ? '#f59e0b' : '#ffffff');
+          if (isNight) {
+            targetCtx.fillStyle = 'rgba(253, 224, 71, 0.16)';
+            targetCtx.fillRect(x + 11, y + 11, 16, 12);
+          }
+          break;
+        }
+        case 'tree': {
+          const x = bx + 2, y = by - 36;
+          pxOn(targetCtx, x + 10, y + 20, 6, 16, isNight ? '#451a03' : '#92400e');
+          const c1 = isNight ? '#115e59' : '#22c55e';
+          const c2 = isNight ? '#134e4a' : '#16a34a';
+          const c3 = isNight ? '#2dd4bf' : '#86efac';
+          pxOn(targetCtx, x + 6, y, 14, 6, c1);
+          pxOn(targetCtx, x + 2, y + 6, 22, 10, c1);
+          pxOn(targetCtx, x, y + 12, 26, 10, c2);
+          pxOn(targetCtx, x + 6, y + 4, 4, 4, c3);
+          pxOn(targetCtx, x + 14, y + 8, 4, 4, c3);
+          break;
+        }
+        case 'lantern': {
+          const x = cx - 5, y = by - 32;
+          pxOn(targetCtx, x + 4, y + 8, 2, 24, '#475569');
+          pxOn(targetCtx, x + 2, y + 30, 6, 2, '#334155');
+          pxOn(targetCtx, x + 1, y + 2, 8, 2, '#334155');
+          pxOn(targetCtx, x + 2, y + 4, 6, 6, isNight ? '#fde047' : '#94a3b8');
+          pxOn(targetCtx, x + 2, y + 10, 6, 2, '#334155');
+          break;
+        }
+        case 'sprout': {
+          const x = cx - 7, y = by - 16;
+          pxOn(targetCtx, x + 2, y + 8, 10, 2, '#ea580c');
+          pxOn(targetCtx, x + 3, y + 10, 8, 6, '#c2410c');
+          if (!isNight) {
+            pxOn(targetCtx, x + 6, y + 4, 2, 4, '#16a34a');
+            pxOn(targetCtx, x + 2, y + 2, 4, 3, '#4ade80');
+            pxOn(targetCtx, x + 8, y + 1, 4, 3, '#22c55e');
+          } else {
+            pxOn(targetCtx, x + 6, y + 4, 2, 4, '#e0e7ff');
+            pxOn(targetCtx, x + 2, y + 1, 10, 4, '#22d3ee');
+            pxOn(targetCtx, x + 4, y, 6, 2, '#a855f7');
+            pxOn(targetCtx, x + 5, y + 2, 2, 2, '#f0f9ff');
+            targetCtx.fillStyle = 'rgba(34, 211, 238, 0.22)';
+            targetCtx.fillRect(x, y - 2, 14, 10);
+          }
+          break;
+        }
+        case 'bench': {
+          const x = bx, y = by - 14;
+          const wood = isNight ? '#57534e' : '#b45309';
+          const hi = isNight ? '#78716c' : '#d97706';
+          pxOn(targetCtx, x + 2, y, 28, 3, hi);
+          pxOn(targetCtx, x + 2, y + 4, 28, 3, wood);
+          pxOn(targetCtx, x, y + 8, 32, 3, hi);
+          pxOn(targetCtx, x + 4, y + 11, 3, 3, '#334155');
+          pxOn(targetCtx, x + 25, y + 11, 3, 3, '#334155');
+          break;
+        }
+        case 'campfire': {
+          const x = cx - 10, y = by - 18;
+          pxOn(targetCtx, x + 2, y + 14, 16, 4, '#78350f');
+          pxOn(targetCtx, x + 4, y + 12, 12, 3, '#92400e');
+          pxOn(targetCtx, x, y + 15, 4, 3, '#64748b');
+          pxOn(targetCtx, x + 16, y + 15, 4, 3, '#64748b');
+          break;
+        }
+        case 'mug': {
+          const x = cx - 6, y = by - 12;
+          pxOn(targetCtx, x + 2, y + 2, 8, 10, isNight ? '#c4b5fd' : '#f8fafc');
+          pxOn(targetCtx, x + 10, y + 4, 3, 6, isNight ? '#a78bfa' : '#cbd5e1');
+          break;
+        }
+        case 'scope': {
+          const x = cx - 8, y = by - 22;
+          pxOn(targetCtx, x + 8, y + 10, 2, 12, '#475569');
+          pxOn(targetCtx, x + 4, y + 14, 2, 8, '#475569');
+          pxOn(targetCtx, x + 12, y + 14, 2, 8, '#475569');
+          pxOn(targetCtx, x + 2, y + 8, 6, 4, '#ca8a04');
+          pxOn(targetCtx, x + 6, y + 6, 8, 4, '#eab308');
+          pxOn(targetCtx, x + 12, y + 4, 5, 4, '#fde047');
+          break;
+        }
+        case 'pond': {
+          const x = bx, y = by - 8;
+          pxOn(targetCtx, x + 2, y + 2, 38, 6, isNight ? '#1e3a8a' : '#38bdf8');
+          pxOn(targetCtx, x + 6, y + 4, 30, 4, isNight ? '#1d4ed8' : '#7dd3fc');
+          pxOn(targetCtx, x, y + 4, 4, 4, '#94a3b8');
+          pxOn(targetCtx, x + 38, y + 4, 4, 4, '#94a3b8');
+          pxOn(targetCtx, x + 34, y - 4, 2, 8, isNight ? '#115e59' : '#16a34a');
+          pxOn(targetCtx, x + 33, y - 6, 4, 2, '#92400e');
+          break;
+        }
+      }
+    }
+  }
+
+  function ensurePropsCache(isNight) {
+    if (W <= 0) return null;
+    if (propsCacheCanvas && propsCacheW === W && propsCacheNight === isNight) {
+      return propsCacheCanvas;
+    }
+    const c = propsCacheCanvas || doc.createElement('canvas');
+    if (!c || typeof c.getContext !== 'function') return null;
+    c.width = W;
+    c.height = STAGE_H;
+    const pctx = c.getContext('2d');
+    if (!pctx) return null;
+    pctx.imageSmoothingEnabled = false;
+    pctx.clearRect(0, 0, W, STAGE_H);
+    drawPropsStatic(pctx, isNight);
+    propsCacheCanvas = c;
+    propsCacheW = W;
+    propsCacheNight = isNight;
+    return c;
+  }
+
+  const NIGHT_STARS = [[0, 3, 0], [10, 0, 10], [20, 5, 22], [6, 10, 30], [16, 10, 16]];
+
+  function drawProps(isNight) {
+    const cached = ensurePropsCache(isNight);
+    if (cached && typeof ctx.drawImage === 'function') {
+      ctx.drawImage(cached, 0, 0);
+    } else {
+      drawPropsStatic(ctx, isNight);
+    }
+
+    // Animated prop accents only (~10 lightweight draws)
+    const t = tick;
+    const by = STAGE_H;
+    for (const prop of PROPS) {
+      const cx = Math.round(prop.fx * W);
+      const bx = cx - Math.round(prop.w / 2);
+
+      switch (prop.id) {
+        case 'sky-orb': {
+          if (!isNight) {
+            const ox = cx - 8, oy = by - 44;
             const pulse = Math.floor(t / 14) % 2;
-            px(ox + 3, oy + 3, 10, 10, '#fbbf24');
-            px(ox + 5, oy + 5, 6, 6, '#fef08a');
             const ray = '#f59e0b';
             px(ox + 7, oy - 1 - pulse, 2, 3, ray);
             px(ox + 7, oy + 14 + pulse, 2, 3, ray);
             px(ox - 1 - pulse, oy + 7, 3, 2, ray);
             px(ox + 14 + pulse, oy + 7, 3, 2, ray);
-          } else {
-            const moon = [
-              '..YYYY..',
-              '.YYYY...',
-              'YYYY....',
-              'YYY.....',
-              'YYYY....',
-              '.YYYYY..',
-              '..YYYY..',
-            ];
-            drawGrid(moon, { Y: '#fef08a' }, ox, oy, false);
           }
           break;
         }
@@ -1518,8 +1730,7 @@
             px(ox + 2, oy + 5, 20, 6, 'rgba(255,255,255,0.92)');
             px(ox + 4, oy + 10, 16, 2, 'rgba(203,213,225,0.8)');
           } else {
-            const stars = [[0, 3, 0], [10, 0, 10], [20, 5, 22], [6, 10, 30], [16, 10, 16]];
-            for (const [sx, sy, ph] of stars) {
+            for (const [sx, sy, ph] of NIGHT_STARS) {
               const bright = ((t + ph) % 36) < 18;
               px(cx - 10 + sx, oy + sy, 2, 2, bright ? '#fef9c3' : '#94a3b8');
             }
@@ -1528,90 +1739,30 @@
         }
         case 'cottage': {
           const x = bx, y = by - 26;
-          px(x + 20, y - 4, 4, 8, isNight ? '#475569' : '#94a3b8');
           const smY = y - 8 - ((Math.floor(t / 10)) % 8);
           px(x + 21, smY, 3, 3, 'rgba(203,213,225,0.55)');
-          const roof = isNight ? '#4c1d95' : '#e11d48';
-          px(x + 4, y, 22, 4, roof);
-          px(x + 2, y + 4, 26, 4, roof);
-          px(x, y + 8, 30, 2, isNight ? '#3b0764' : '#be123c');
-          px(x + 3, y + 10, 24, 16, isNight ? '#334155' : '#fef3c7');
-          px(x + 6, y + 16, 6, 10, isNight ? '#78350f' : '#b45309');
-          px(x + 15, y + 14, 8, 6, isNight ? '#fde047' : '#38bdf8');
-          px(x + 18, y + 14, 2, 6, isNight ? '#f59e0b' : '#ffffff');
-          if (isNight) {
-            ctx.fillStyle = 'rgba(253, 224, 71, 0.16)';
-            ctx.fillRect(x + 11, y + 11, 16, 12);
-          }
           break;
         }
         case 'tree': {
-          const x = bx + 2, y = by - 36;
-          px(x + 10, y + 20, 6, 16, isNight ? '#451a03' : '#92400e');
-          const c1 = isNight ? '#115e59' : '#22c55e';
-          const c2 = isNight ? '#134e4a' : '#16a34a';
-          const c3 = isNight ? '#2dd4bf' : '#86efac';
-          px(x + 6, y, 14, 6, c1);
-          px(x + 2, y + 6, 22, 10, c1);
-          px(x, y + 12, 26, 10, c2);
-          px(x + 6, y + 4, 4, 4, c3);
-          px(x + 14, y + 8, 4, 4, c3);
           if (isNight) {
+            const x = bx + 2, y = by - 36;
             px(x + 4 + Math.round(Math.sin(t * 0.08) * 6), y + 8 + Math.round(Math.cos(t * 0.1) * 4), 2, 2, '#fef08a');
             px(x + 20 + Math.round(Math.cos(t * 0.07) * 5), y + 14 + Math.round(Math.sin(t * 0.09) * 4), 2, 2, '#a3e635');
           }
           break;
         }
         case 'lantern': {
-          const x = cx - 5, y = by - 32;
-          px(x + 4, y + 8, 2, 24, '#475569');
-          px(x + 2, y + 30, 6, 2, '#334155');
-          px(x + 1, y + 2, 8, 2, '#334155');
-          px(x + 2, y + 4, 6, 6, isNight ? '#fde047' : '#94a3b8');
-          px(x + 2, y + 10, 6, 2, '#334155');
           if (isNight) {
+            const x = cx - 5, y = by - 32;
             const flick = 0.18 + Math.sin(t * 0.3) * 0.04;
             ctx.fillStyle = `rgba(251, 191, 36, ${flick.toFixed(2)})`;
             ctx.fillRect(x - 6, y - 2, 22, 18);
           }
           break;
         }
-        case 'sprout': {
-          const x = cx - 7, y = by - 16;
-          px(x + 2, y + 8, 10, 2, '#ea580c');
-          px(x + 3, y + 10, 8, 6, '#c2410c');
-          if (!isNight) {
-            px(x + 6, y + 4, 2, 4, '#16a34a');
-            px(x + 2, y + 2, 4, 3, '#4ade80');
-            px(x + 8, y + 1, 4, 3, '#22c55e');
-          } else {
-            px(x + 6, y + 4, 2, 4, '#e0e7ff');
-            px(x + 2, y + 1, 10, 4, '#22d3ee');
-            px(x + 4, y, 6, 2, '#a855f7');
-            px(x + 5, y + 2, 2, 2, '#f0f9ff');
-            ctx.fillStyle = 'rgba(34, 211, 238, 0.22)';
-            ctx.fillRect(x, y - 2, 14, 10);
-          }
-          break;
-        }
-        case 'bench': {
-          const x = bx, y = by - 14;
-          const wood = isNight ? '#57534e' : '#b45309';
-          const hi = isNight ? '#78716c' : '#d97706';
-          px(x + 2, y, 28, 3, hi);
-          px(x + 2, y + 4, 28, 3, wood);
-          px(x, y + 8, 32, 3, hi);
-          px(x + 4, y + 11, 3, 3, '#334155');
-          px(x + 25, y + 11, 3, 3, '#334155');
-          break;
-        }
         case 'campfire': {
-          const x = cx - 10, y = by - 18;
-          px(x + 2, y + 14, 16, 4, '#78350f');
-          px(x + 4, y + 12, 12, 3, '#92400e');
-          px(x, y + 15, 4, 3, '#64748b');
-          px(x + 16, y + 15, 4, 3, '#64748b');
           if (isNight) {
+            const x = cx - 10, y = by - 18;
             const f = Math.floor(t / 5) % 3;
             px(x + 5, y + 6 - (f === 1 ? 2 : 0), 10, 8, '#f97316');
             px(x + 7, y + 8 - (f === 2 ? 2 : 0), 6, 6, '#facc15');
@@ -1623,34 +1774,22 @@
         }
         case 'mug': {
           const x = cx - 6, y = by - 12;
-          px(x + 2, y + 2, 8, 10, isNight ? '#c4b5fd' : '#f8fafc');
-          px(x + 10, y + 4, 3, 6, isNight ? '#a78bfa' : '#cbd5e1');
           const st = Math.floor(t / 9) % 4;
           px(x + 4, y - 2 - st, 2, 3, 'rgba(226,232,240,0.6)');
           px(x + 7, y - 4 - ((st + 2) % 4), 2, 3, 'rgba(226,232,240,0.45)');
           break;
         }
         case 'scope': {
-          const x = cx - 8, y = by - 22;
-          px(x + 8, y + 10, 2, 12, '#475569');
-          px(x + 4, y + 14, 2, 8, '#475569');
-          px(x + 12, y + 14, 2, 8, '#475569');
-          px(x + 2, y + 8, 6, 4, '#ca8a04');
-          px(x + 6, y + 6, 8, 4, '#eab308');
-          px(x + 12, y + 4, 5, 4, '#fde047');
-          if (isNight && (t % 40) < 10) px(x + 17, y + 2, 2, 2, '#ffffff');
+          if (isNight && (t % 40) < 10) {
+            const x = cx - 8, y = by - 22;
+            px(x + 17, y + 2, 2, 2, '#ffffff');
+          }
           break;
         }
         case 'pond': {
           const x = bx, y = by - 8;
-          px(x + 2, y + 2, 38, 6, isNight ? '#1e3a8a' : '#38bdf8');
-          px(x + 6, y + 4, 30, 4, isNight ? '#1d4ed8' : '#7dd3fc');
           const rip = Math.floor(t / 12) % 2;
           px(x + 10 + rip * 4, y + 4, 8, 2, isNight ? '#fef08a' : '#e0f2fe');
-          px(x, y + 4, 4, 4, '#94a3b8');
-          px(x + 38, y + 4, 4, 4, '#94a3b8');
-          px(x + 34, y - 4, 2, 8, isNight ? '#115e59' : '#16a34a');
-          px(x + 33, y - 6, 4, 2, '#92400e');
           break;
         }
       }
@@ -1718,6 +1857,105 @@
     }
   }
 
+  const SPRITE_GRIDS = {
+    sleep: [
+      '..............', '..............', '..............', '..............',
+      '....BB..BB....', '...BIBBBIB....', '..BBBBBBBBB...', '.BBLLBBBLLBB..',
+      '.BBEEBBBEEBB..', '.BBBBLLLLBBB..', '.SSBBBBBBBSS..', '..SSSSSSSSS...', '..............',
+    ],
+    cat: [
+      [
+        '..............', '..BB......BB..', '..BIB....BIB..', '..BBBBBBBBBB..',
+        '..BBBBBBBBBB..', '..BBEBBBBBEB..', '..BBBBPBBBBB..', '...BBLLLLBB...',
+        '..SBBBBBBBBS..', '.SSBBLLLLBBSS.', '.S.BBBBBBBB...', '..SS......SS..', '..............',
+      ],
+      [
+        '..............', '..BB......BB..', '..BIB....BIB..', '..BBBBBBBBBB..',
+        '..BBBBBBBBBB..', '..BBEBBBBBEB..', '..BBBBPBBBBB..', '...BBLLLLBB...',
+        '..SBBBBBBBBS..', '.SSBBLLLLBBSS.', '.S.BBBBBBBB...', '...SS....SS...', '..............',
+      ],
+    ],
+    shiba: [
+      [
+        '..............', '..BB......BB..', '..BIBBBBBIB...', '..BBBBBBBBBB..',
+        '..BBLLBBLLBB..', '..BLELBBLELB..', '..BLLLKKLLLB..', '...LLLLLLLL...',
+        '..SBBBBBBBBS..', '.SSBBLLLLBBSS.', '...BBBBBBBB...', '..LL......LL..', '..............',
+      ],
+      [
+        '..............', '..BB......BB..', '..BIBBBBBIB...', '..BBBBBBBBBB..',
+        '..BBLLBBLLBB..', '..BLELBBLELB..', '..BLLLKKLLLB..', '...LLLLLLLL...',
+        '..SBBBBBBBBS..', '.SSBBLLLLBBSS.', '...BBBBBBBB...', '...LL....LL...', '..............',
+      ],
+    ],
+    frog: [
+      [
+        '..............', '..............', '...BBB..BBB...', '..BWEBBBEWB...',
+        '..BBBBBBBBBB..', '.BBBBBBBBBBBB.', '.BBIBBBBBBIBB.', '.BBBLLLLLLBBB.',
+        '..BBLLLLLLBB..', '..SBBBBBBBBS..', '..SSBBBBBBSS..', '..SS......SS..', '..............',
+      ],
+      [
+        '..............', '..............', '...BBB..BBB...', '..BWEBBBEWB...',
+        '..BBBBBBBBBB..', '.BBBBBBBBBBBB.', '.BBIBBBBBBIBB.', '.BBBLLLLLLBBB.',
+        '..BBLLLLLLBB..', '..SBBBBBBBBS..', '..SSBBBBBBSS..', '...SS....SS...', '..............',
+      ],
+    ],
+    owl: [
+      [
+        '..............', '..SS......SS..', '...BBBBBBBB...', '..BBBBBBBBBB..',
+        '..BWEBBBBWEB..', '..BBBBYYBBBB..', '..SSLLLLLLSS..', '.SSBLLLLLBSS..',
+        '.SSBLLLLLLBS..', '..SSLLLLLLSS..', '...BBBBBBBB...', '....YY..YY....', '..............',
+      ],
+      [
+        '..............', '..SS......SS..', '...BBBBBBBB...', '..BBBBBBBBBB..',
+        '..BWEBBBBWEB..', '..BBBBYYBBBB..', '..SSLLLLLLSS..', '.SSBLLLLLBSS..',
+        '.SSBLLLLLLBS..', '..SSLLLLLLSS..', '...BBBBBBBB...', '...YY....YY...', '..............',
+      ],
+    ],
+    bunny: [
+      [
+        '...BB....BB...', '...BI....BI...', '...BI....BI...', '...BBBBBBBB...',
+        '..BBBBBBBBBB..', '..BBEBBBBBEB..', '..BBBBPBBBBB..', '...BBLLLLBB...',
+        '..BBBBBBBBBB..', '.W.BBLLLLBB...', '...BBBBBBBB...', '..SS......SS..', '..............',
+      ],
+      [
+        '...BB....BB...', '...BI....BI...', '...BI....BI...', '...BBBBBBBB...',
+        '..BBBBBBBBBB..', '..BBEBBBBBEB..', '..BBBBPBBBBB..', '...BBLLLLBB...',
+        '..BBBBBBBBBB..', '.W.BBLLLLBB...', '...BBBBBBBB...', '...SS....SS...', '..............',
+      ],
+    ],
+  };
+
+  function getCachedSprite(pet, sleeping, blinking, step, flipX) {
+    const mode = sleeping ? 'z' : (blinking ? 'b' : 'o');
+    const st = sleeping ? 0 : (step ? 1 : 0);
+    const key = `${pet.id}|${mode}|${st}|${flipX ? 1 : 0}`;
+    const hit = spriteCache.get(key);
+    if (hit !== undefined) return hit;
+
+    const c = doc.createElement('canvas');
+    if (!c || typeof c.getContext !== 'function') {
+      spriteCache.set(key, null);
+      return null;
+    }
+    c.width = SPRITE_W;
+    c.height = SPRITE_H;
+    const sctx = c.getContext('2d');
+    if (!sctx) {
+      spriteCache.set(key, null);
+      return null;
+    }
+    sctx.imageSmoothingEnabled = false;
+    const pal = {
+      B: pet.body, S: pet.shade, L: pet.belly, I: pet.earIn,
+      E: (blinking || sleeping) ? pet.shade : pet.eye,
+      A: pet.accent, W: '#ffffff', K: '#1f2937', P: '#f472b6', Y: '#fbbf24',
+    };
+    const grid = sleeping ? SPRITE_GRIDS.sleep : (SPRITE_GRIDS[pet.species] || SPRITE_GRIDS.bunny)[st];
+    drawGridOn(sctx, grid, pal, 0, 0, flipX);
+    spriteCache.set(key, c);
+    return c;
+  }
+
   function drawCompanion(pet, drawX, drawY, isDragged) {
     const sleeping = isDozing && !isGenerating && !isDragged;
     if (pet.vanishTicks > 0 && !isDragged) {
@@ -1734,7 +1972,7 @@
     const danceTilt = (!sleeping && !isDragged && pet.action === 'dance')
       ? Math.sin(tick * 0.45) * 0.12
       : 0;
-    const effect = effectForPet(pet);
+    const effect = pet._effect !== undefined ? pet._effect : effectForPet(pet);
 
     // Zoomies afterimage silhouettes
     if (pet.afterimages && pet.afterimages.length > 0 && !sleeping && !isDragged) {
@@ -1775,52 +2013,18 @@
 
     drawPetEffectBehind(effect, ox, oy, flipX);
 
-    const pal = {
-      B: pet.body, S: pet.shade, L: pet.belly, I: pet.earIn,
-      E: (pet.blinking || sleeping) ? pet.shade : pet.eye,
-      A: pet.accent, W: '#ffffff', K: '#1f2937', P: '#f472b6', Y: '#fbbf24',
-    };
-
-    let grid;
-    if (sleeping) {
-      grid = [
-        '..............', '..............', '..............', '..............',
-        '....BB..BB....', '...BIBBBIB....', '..BBBBBBBBB...', '.BBLLBBBLLBB..',
-        '.BBEEBBBEEBB..', '.BBBBLLLLBBB..', '.SSBBBBBBBSS..', '..SSSSSSSSS...', '..............',
-      ];
-    } else if (pet.species === 'cat') {
-      grid = [
-        '..............', '..BB......BB..', '..BIB....BIB..', '..BBBBBBBBBB..',
-        '..BBBBBBBBBB..', '..BBEBBBBBEB..', '..BBBBPBBBBB..', '...BBLLLLBB...',
-        '..SBBBBBBBBS..', '.SSBBLLLLBBSS.', '.S.BBBBBBBB...', step ? '...SS....SS...' : '..SS......SS..', '..............',
-      ];
-    } else if (pet.species === 'shiba') {
-      grid = [
-        '..............', '..BB......BB..', '..BIBBBBBIB...', '..BBBBBBBBBB..',
-        '..BBLLBBLLBB..', '..BLELBBLELB..', '..BLLLKKLLLB..', '...LLLLLLLL...',
-        '..SBBBBBBBBS..', '.SSBBLLLLBBSS.', '...BBBBBBBB...', step ? '...LL....LL...' : '..LL......LL..', '..............',
-      ];
-    } else if (pet.species === 'frog') {
-      grid = [
-        '..............', '..............', '...BBB..BBB...', '..BWEBBBEWB...',
-        '..BBBBBBBBBB..', '.BBBBBBBBBBBB.', '.BBIBBBBBBIBB.', '.BBBLLLLLLBBB.',
-        '..BBLLLLLLBB..', '..SBBBBBBBBS..', '..SSBBBBBBSS..', step ? '...SS....SS...' : '..SS......SS..', '..............',
-      ];
-    } else if (pet.species === 'owl') {
-      grid = [
-        '..............', '..SS......SS..', '...BBBBBBBB...', '..BBBBBBBBBB..',
-        '..BWEBBBBWEB..', '..BBBBYYBBBB..', '..SSLLLLLLSS..', '.SSBLLLLLBSS..',
-        '.SSBLLLLLLBS..', '..SSLLLLLLSS..', '...BBBBBBBB...', step ? '...YY....YY...' : '....YY..YY....', '..............',
-      ];
+    const spriteImg = getCachedSprite(pet, sleeping, pet.blinking, step, flipX);
+    if (spriteImg && typeof ctx.drawImage === 'function') {
+      ctx.drawImage(spriteImg, Math.round(ox), Math.round(oy));
     } else {
-      grid = [
-        '...BB....BB...', '...BI....BI...', '...BI....BI...', '...BBBBBBBB...',
-        '..BBBBBBBBBB..', '..BBEBBBBBEB..', '..BBBBPBBBBB..', '...BBLLLLBB...',
-        '..BBBBBBBBBB..', '.W.BBLLLLBB...', '...BBBBBBBB...', step ? '...SS....SS...' : '..SS......SS..', '..............',
-      ];
+      const pal = {
+        B: pet.body, S: pet.shade, L: pet.belly, I: pet.earIn,
+        E: (pet.blinking || sleeping) ? pet.shade : pet.eye,
+        A: pet.accent, W: '#ffffff', K: '#1f2937', P: '#f472b6', Y: '#fbbf24',
+      };
+      const grid = sleeping ? SPRITE_GRIDS.sleep : (SPRITE_GRIDS[pet.species] || SPRITE_GRIDS.bunny)[step ? 1 : 0];
+      drawGrid(grid, pal, ox, oy, flipX);
     }
-
-    drawGrid(grid, pal, ox, oy, flipX);
     drawPetEffectFront(effect, ox, oy, flipX);
 
     if (pet.wakePop > 0) {
@@ -1845,10 +2049,10 @@
   }
 
   function computePositions() {
-    const pos = new Map();
+    posCache.clear();
     for (const pet of pets) {
       if (pet === dragPet) {
-        pos.set(pet.id, { x: pet.x, y: pet.y });
+        posCache.set(pet.id, { x: pet.x, y: pet.y });
         continue;
       }
       if (!pet.parentId) {
@@ -1862,11 +2066,11 @@
           const targetY = pet.y - idx * STACK_STEP;
           member.x += (targetX - member.x) * 0.4;
           member.y += (targetY - member.y) * 0.4;
-          pos.set(member.id, { x: member.x, y: member.y });
+          posCache.set(member.id, { x: member.x, y: member.y });
         });
       }
     }
-    return pos;
+    return posCache;
   }
 
   function updatePhysics(now) {
@@ -1897,8 +2101,11 @@
     }
     lastTimeOfDay = tod;
 
+    for (const pet of pets) {
+      pet._effect = effectForPet(pet);
+    }
     const cat = getPetById('cat');
-    lastCapeActive = Boolean(cat && effectForPet(cat)?.id === 'cape');
+    lastCapeActive = Boolean(cat && cat._effect && cat._effect.id === 'cape');
 
     for (const pet of pets) {
       if (pet.squash > 0) pet.squash *= 0.78;
@@ -2282,7 +2489,7 @@
 
     if (tick % 6 === 0 && !isDozing) {
       for (const pet of pets) {
-        const fx = effectForPet(pet);
+        const fx = pet._effect;
         if (!fx) continue;
         if (fx.id === 'cape') {
           const colors = ['#c084fc', '#f472b6', '#fbbf24', '#38bdf8', '#4ade80'];
@@ -2426,12 +2633,14 @@
       }
     }
 
-    const sorted = [...pets].sort((a, b) => {
+    sortedPets.length = 0;
+    for (let i = 0; i < pets.length; i++) sortedPets.push(pets[i]);
+    sortedPets.sort((a, b) => {
       if (a === dragPet) return 1;
       if (b === dragPet) return -1;
       return getStackDepth(a) - getStackDepth(b);
     });
-    for (const pet of sorted) {
+    for (const pet of sortedPets) {
       const p = pos.get(pet.id) || { x: pet.x, y: pet.y };
       drawCompanion(pet, p.x, p.y, pet === dragPet);
       const hb = hitboxes.get(pet.id);
@@ -2498,37 +2707,89 @@
     if (hoveredPetId) updateTooltip();
   }
 
+  function computeTargetFrameMs(now) {
+    if (isDozing && !isGenerating && !dragPet) return 166; // ~6 FPS dozing
+    if (dragPet || isGenerating || particles.length > 0 || activeSwarmCount > 0 || boostAuraUntil > now) {
+      return 33; // ~30 FPS active
+    }
+    let anyWalk = false;
+    for (let i = 0; i < pets.length; i++) {
+      const p = pets[i];
+      if (
+        p.vy !== 0 ||
+        Math.abs(p.vx) > 0.25 ||
+        p.hopOffset > 0 ||
+        p.hoverY > 0.2 ||
+        p.flipAngle !== 0 ||
+        p.squash > 0.05 ||
+        p.afterimages.length > 0 ||
+        (p.action !== 'stand' && p.action !== 'prop_chill' && p.action !== 'walk')
+      ) {
+        return 33; // ~30 FPS for tricks/jumps/zoomies/dance/climb
+      }
+      if (p.action === 'walk') anyWalk = true;
+    }
+    return anyWalk ? 48 : 100; // ~21 FPS normal stroll, 10 FPS all idle
+  }
+
   function stopLoop() {
     if (rafId) {
       try { cancelAnimationFrame(rafId); } catch { /* ignore */ }
       rafId = 0;
     }
+    if (loopTimerId) {
+      try { clearTimeout(loopTimerId); } catch { /* ignore */ }
+      loopTimerId = 0;
+    }
   }
 
   function startLoop() {
-    if (rafId || !enabled || doc.hidden || !composerBox || !composerBox.isConnected) return;
+    if (rafId || loopTimerId || !enabled || doc.hidden || !composerBox || !composerBox.isConnected) return;
     lastFrameAt = 0;
-    const step = (ts) => {
-      rafId = 0;
+
+    const scheduleNext = (targetMs) => {
+      if (!enabled || doc.hidden || !composerBox || !composerBox.isConnected) return;
+      if (targetMs >= 50) {
+        // Avoid spinning 60-120Hz rAF callbacks while idle/dozing
+        loopTimerId = setTimeout(onTimer, targetMs);
+      } else {
+        rafId = requestAnimationFrame(onRaf);
+      }
+    };
+
+    const runStep = (ts) => {
       if (!enabled || doc.hidden || !composerBox || !composerBox.isConnected) {
         if (hostEl) hostEl.style.display = 'none';
-        return;
+        return false;
       }
       if (ts - rectSyncAt > 1000) {
         rectSyncAt = ts;
         if (!syncRect()) {
-          return; // 0 FPS while off-screen/narrow; ResizeObserver resumes
+          return false; // 0 FPS while off-screen/narrow; ResizeObserver resumes
         }
       }
-      const targetMs = isDozing && !isGenerating && !dragPet ? 166 : 33; // ~6 FPS dozing, ~30 FPS awake
+      const now = nowMs();
+      const targetMs = computeTargetFrameMs(now);
       if (!lastFrameAt || ts - lastFrameAt >= targetMs) {
         lastFrameAt = ts;
-        updatePhysics(nowMs());
+        updatePhysics(now);
         renderFrame();
       }
-      rafId = requestAnimationFrame(step);
+      scheduleNext(computeTargetFrameMs(now));
+      return true;
     };
-    rafId = requestAnimationFrame(step);
+
+    const onTimer = () => {
+      loopTimerId = 0;
+      runStep(nowMs());
+    };
+
+    const onRaf = (ts) => {
+      rafId = 0;
+      runStep(ts);
+    };
+
+    rafId = requestAnimationFrame(onRaf);
   }
 
   // --- In-IDE Settings Popover ---
@@ -3242,7 +3503,16 @@
     ctx = null;
     tooltipEl = null;
     bubbleEl = null;
+    bubbleBadgeEl = null;
+    bubbleTextEl = null;
+    bubbleShimmerEl = null;
     gearEl = null;
+    spriteCache.clear();
+    propsCacheCanvas = null;
+    propsCacheW = 0;
+    propsCacheNight = null;
+    posCache.clear();
+    sortedPets.length = 0;
     hitboxes.clear();
     hitboxCache.clear();
     cachedAnchor = null;
