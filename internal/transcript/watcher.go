@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"agy-composer/internal/config"
@@ -572,9 +571,15 @@ func GetDBSignature(dbPath string) string {
 func runSQLiteReadOnly(dbPath, sqlQuery string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	uri := "file:" + url.PathEscape(dbPath) + "?mode=ro"
-	// Keep slashes unescaped for sqlite URI path
-	uri = strings.ReplaceAll(uri, "%2F", "/")
+	slashPath := filepath.ToSlash(dbPath)
+	escaped := url.PathEscape(slashPath)
+	escaped = strings.ReplaceAll(escaped, "%2F", "/")
+	escaped = strings.ReplaceAll(escaped, "%3A", ":")
+	prefix := "file:"
+	if !strings.HasPrefix(escaped, "/") {
+		prefix = "file:///"
+	}
+	uri := prefix + escaped + "?mode=ro"
 	cmd := exec.CommandContext(ctx, "sqlite3", "-readonly", "-cmd", ".timeout 500", uri, sqlQuery)
 	out, err := cmd.Output()
 	if err != nil {
@@ -1019,13 +1024,6 @@ func (w *Watcher) Close() {
 	if fw != nil {
 		fw.Close()
 	}
-}
-
-func fileInode(st os.FileInfo) (uint64, bool) {
-	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-		return sys.Ino, true
-	}
-	return 0, false
 }
 
 func (w *Watcher) readIncrementalLocked(allowLiveStart bool) bool {

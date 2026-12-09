@@ -21,12 +21,16 @@ jobs:
       - name: Run tests
         run: go test -race -count=1 ./...
 
-      - name: Build Linux binaries
+      - name: Build cross-platform binaries
         run: |
           mkdir -p dist
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/agy-composer-linux-amd64 ./cmd/agy-composer
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/agy-composer-linux-arm64 ./cmd/agy-composer
-          (cd dist && sha256sum agy-composer-linux-* > checksums.txt)
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/agy-composer-linux-amd64 ./cmd/agy-composer
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/agy-composer-linux-arm64 ./cmd/agy-composer
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/agy-composer-darwin-amd64 ./cmd/agy-composer
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/agy-composer-darwin-arm64 ./cmd/agy-composer
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/agy-composer-windows-amd64.exe ./cmd/agy-composer
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/agy-composer-windows-arm64.exe ./cmd/agy-composer
+          (cd dist && sha256sum agy-composer-* > checksums.txt)
 
       - name: Publish GitHub Release
         env:

@@ -11,11 +11,11 @@
     <strong>Live telemetry, rotating aurora indicators, titlebar quota, and pixel companions for Antigravity Desktop.</strong>
   </p>
   <p>
-    Pure Go · ~9 MB RAM · ~0% idle CPU · Zero external dependencies · Never modifies <code>app.asar</code>
+    Pure Go · Linux / macOS / Windows · ~9 MB RAM · ~0% idle CPU · Never modifies <code>app.asar</code>
   </p>
   <p>
     <a href="#ui-demo">UI Demo</a> ·
-    <a href="#quick-install-linux">Install</a> ·
+    <a href="#quick-install">Install</a> ·
     <a href="#features">Features</a> ·
     <a href="#cli--configuration">Configuration</a> ·
     <a href="#uninstall">Uninstall</a>
@@ -32,26 +32,40 @@
 
 ---
 
-## Quick Install (Linux)
+## Quick Install
 
-### 1. One-Line Install *(recommended, no Go required)*
+### Linux & macOS *(one-line prebuilt binary, no Go required)*
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ngochung04/agy-tools/main/install.sh | sh
 ```
 
-### 2. Restart Antigravity Desktop once
+### Windows *(PowerShell, no Go required)*
 
-Restart Antigravity Desktop after the first install so the local loopback CDP flag (`127.0.0.1:9229`) becomes active. Re-running the installer automatically upgrades and restarts the running sidecar.
+```powershell
+irm https://raw.githubusercontent.com/ngochung04/agy-tools/main/install.ps1 | iex
+```
+
+### After Installing
+
+- **Linux & Windows:** Restart Antigravity Desktop once so the local loopback CDP flag (`127.0.0.1:9229`) becomes active.
+- **macOS:** Quit Antigravity Desktop and launch it via `antigravity` (using the installed wrapper) or:
+  ```bash
+  open -a Antigravity --args --remote-debugging-port=9229 --remote-debugging-address=127.0.0.1
+  ```
+  *(macOS `.app` bundles are never modified so Code Signature / Gatekeeper stay intact.)*
+
+Re-running the installer automatically upgrades and restarts the running sidecar.
 
 ### Alternative Install Options
 
 ```bash
-# Optional systemd user service mode:
+# Linux optional systemd user service mode:
 curl -fsSL https://raw.githubusercontent.com/ngochung04/agy-tools/main/install.sh | sh -s -- --systemd
 
 # From a cloned repo (requires Go >= 1.22):
-./install.sh
+./install.sh          # Linux / macOS
+.\install.ps1         # Windows PowerShell
 
 # From a standalone downloaded binary:
 chmod +x ./agy-composer && ./agy-composer install
@@ -61,8 +75,11 @@ chmod +x ./agy-composer && ./agy-composer install
 <summary>What <code>install</code> changes on your system (fully reversible)</summary>
 
 1. Installs the plugin bundle + Go sidecar binary to `~/.gemini/config/plugins/agy-composer/` (auto-supervised by Antigravity Desktop via `sidecar.json`).
-2. Patches Antigravity's `.desktop` launcher (`~/.local/share/applications/`) and binary wrapper (`~/.local/bin/antigravity`) to pass `--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1`. Originals are backed up to `~/.config/agy-composer/backups/`.
-3. Symlinks `~/.local/bin/agy-composer` for CLI access.
+2. Configures the local CDP flag (`--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1`) with automatic backups in `~/.config/agy-composer/backups/`:
+   - **Linux:** Patches `.desktop` launcher (`~/.local/share/applications/`) and wraps `~/.local/bin/antigravity`.
+   - **macOS:** Installs `~/.local/bin/antigravity` wrapper calling `open -a Antigravity --args ...` without touching `/Applications/Antigravity.app`.
+   - **Windows:** Patches Antigravity Start Menu / Desktop `.lnk` shortcuts and installs `%LOCALAPPDATA%\agy-composer\bin\antigravity.cmd`.
+3. Exposes `agy-composer` on your `PATH` (`~/.local/bin/agy-composer` on Linux/macOS, `%LOCALAPPDATA%\agy-composer\bin\agy-composer.exe` on Windows).
 4. **Never modifies `app.asar`** or any Antigravity installation files.
 
 </details>
@@ -74,7 +91,7 @@ chmod +x ./agy-composer && ./agy-composer install
 ### Composer Telemetry & Hover Breakdown
 - **Context Ring**: Live `% used` and token count (`190k / 512k`) with color-coded thresholds (`<70%` green → `70–84%` amber → `≥85%` red).
 - **Cache, Compaction & Speed**: Shows prompt cache hit rate (`⚡ 94.20%`), compaction counter (`2×`), and live output speed (`68 tok/s`).
-- **Hover Popover & Side Chat**: Hover for a full telemetry breakdown; tracks the main composer and Side Chat (`/btw`) panes independently via Linux `inotify`.
+- **Hover Popover & Side Chat**: Hover for a full telemetry breakdown; tracks the main composer and Side Chat (`/btw`) panes independently via live file watching (`inotify` on Linux, `kqueue` on macOS, low-overhead stat watcher on Windows).
 
 ### Titlebar Quota Pill
 - Displays remaining **5-hour** and **weekly** quota with live reset countdown right in the window titlebar, automatically highlighting warn/critical levels.
@@ -151,7 +168,8 @@ Restores backed-up launchers, stops the sidecar/service, and removes the plugin 
 ```bash
 agy-composer uninstall
 # or from a cloned repo:
-./uninstall.sh
+./uninstall.sh        # Linux / macOS
+.\uninstall.ps1       # Windows PowerShell
 ```
 
 ---

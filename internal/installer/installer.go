@@ -7,9 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"agy-composer/internal/cdp"
@@ -49,23 +49,61 @@ func DefaultPaths() Paths {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
-	userAppsDir := filepath.Join(home, ".local", "share", "applications")
-	desktopPath, systemDesktopPath := discoverDesktopEntry(userAppsDir, []string{"/usr/share/applications", "/usr/local/share/applications"})
-	binPath := filepath.Join(home, ".local", "bin", "antigravity")
-	targetBin := discoverTargetBinary(home, binPath, desktopPath, systemDesktopPath, os.Getenv("PATH"))
-	return Paths{
-		Home:                home,
-		ConfigDir:           cfgDir,
-		BackupDir:           filepath.Join(cfgDir, "backups"),
-		PIDFile:             filepath.Join(cfgDir, "daemon.pid"),
-		PluginDir:           filepath.Join(home, ".gemini", "config", "plugins", "agy-composer"),
-		DesktopPath:         desktopPath,
-		SystemDesktopPath:   systemDesktopPath,
-		BinPath:             binPath,
-		CLILinkPath:         filepath.Join(home, ".local", "bin", "agy-composer"),
-		DefaultTargetBinary: targetBin,
-		SystemdUnitPath:     filepath.Join(home, ".config", "systemd", "user", ServiceName),
-		ExecutablePath:      exe,
+	pluginDir := filepath.Join(home, ".gemini", "config", "plugins", "agy-composer")
+
+	switch runtime.GOOS {
+	case "windows":
+		localAppData := os.Getenv("LOCALAPPDATA")
+		if localAppData == "" {
+			localAppData = filepath.Join(home, "AppData", "Local")
+		}
+		cliDir := filepath.Join(localAppData, "agy-composer", "bin")
+		binPath := filepath.Join(cliDir, "antigravity.cmd")
+		targetBin := discoverTargetBinary(home, binPath, "", "", os.Getenv("PATH"))
+		return Paths{
+			Home:                home,
+			ConfigDir:           cfgDir,
+			BackupDir:           filepath.Join(cfgDir, "backups"),
+			PIDFile:             filepath.Join(cfgDir, "daemon.pid"),
+			PluginDir:           pluginDir,
+			BinPath:             binPath,
+			CLILinkPath:         filepath.Join(cliDir, binaryFileName()),
+			DefaultTargetBinary: targetBin,
+			ExecutablePath:      exe,
+		}
+	case "darwin":
+		binPath := filepath.Join(home, ".local", "bin", "antigravity")
+		targetBin := discoverTargetBinary(home, binPath, "", "", os.Getenv("PATH"))
+		return Paths{
+			Home:                home,
+			ConfigDir:           cfgDir,
+			BackupDir:           filepath.Join(cfgDir, "backups"),
+			PIDFile:             filepath.Join(cfgDir, "daemon.pid"),
+			PluginDir:           pluginDir,
+			BinPath:             binPath,
+			CLILinkPath:         filepath.Join(home, ".local", "bin", binaryFileName()),
+			DefaultTargetBinary: targetBin,
+			ExecutablePath:      exe,
+		}
+	default:
+		userAppsDir := filepath.Join(home, ".local", "share", "applications")
+		desktopPath, systemDesktopPath := discoverDesktopEntry(userAppsDir, []string{"/usr/share/applications", "/usr/local/share/applications"})
+		binPath := filepath.Join(home, ".local", "bin", "antigravity")
+		targetBin := discoverTargetBinary(home, binPath, desktopPath, systemDesktopPath, os.Getenv("PATH"))
+		return Paths{
+			Home:                home,
+			ConfigDir:           cfgDir,
+			BackupDir:           filepath.Join(cfgDir, "backups"),
+			PIDFile:             filepath.Join(cfgDir, "daemon.pid"),
+			PluginDir:           pluginDir,
+			DesktopPath:         desktopPath,
+			SystemDesktopPath:   systemDesktopPath,
+			BinPath:             binPath,
+			CLILinkPath:         filepath.Join(home, ".local", "bin", binaryFileName()),
+			DefaultTargetBinary: targetBin,
+			SystemdUnitPath:     filepath.Join(home, ".config", "systemd", "user", ServiceName),
+			ExecutablePath:      exe,
+		}
 	}
 }
 
@@ -125,7 +163,19 @@ func isRealAntigravityBinary(candidate, binPath string) bool {
 		return false
 	}
 	st, err := os.Stat(candidate)
-	if err != nil || st.IsDir() || st.Mode()&0o111 == 0 {
+	if err != nil {
+		return false
+	}
+	if strings.HasSuffix(strings.ToLower(candidate), ".app") && st.IsDir() {
+		if _, merr := os.Stat(filepath.Join(candidate, "Contents", "MacOS")); merr == nil {
+			return true
+		}
+		return false
+	}
+	if st.IsDir() {
+		return false
+	}
+	if runtime.GOOS != "windows" && st.Mode()&0o111 == 0 {
 		return false
 	}
 	f, err := os.Open(candidate)
@@ -139,18 +189,50 @@ func isRealAntigravityBinary(candidate, binPath string) bool {
 }
 
 func discoverTargetBinary(home, binPath, desktopPath, systemDesktopPath, pathEnv string) string {
-	candidates := []string{
-		execBinaryFromDesktop(desktopPath),
-		execBinaryFromDesktop(systemDesktopPath),
-		filepath.Join(home, "Applications", "Antigravity", "antigravity"),
-		"/usr/bin/antigravity",
-		"/usr/local/bin/antigravity",
-		"/opt/Antigravity/antigravity",
-		"/opt/antigravity/antigravity",
+	var candidates []string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = []string{
+			"/Applications/Antigravity.app",
+			filepath.Join(home, "Applications", "Antigravity.app"),
+			"/usr/local/bin/antigravity",
+			"/opt/homebrew/bin/antigravity",
+		}
+	case "windows":
+		localAppData := os.Getenv("LOCALAPPDATA")
+		if localAppData == "" {
+			localAppData = filepath.Join(home, "AppData", "Local")
+		}
+		progFiles := os.Getenv("ProgramFiles")
+		if progFiles == "" {
+			progFiles = `C:\Program Files`
+		}
+		progFilesX86 := os.Getenv("ProgramFiles(x86)")
+		candidates = []string{
+			filepath.Join(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
+			filepath.Join(progFiles, "Antigravity", "Antigravity.exe"),
+		}
+		if progFilesX86 != "" {
+			candidates = append(candidates, filepath.Join(progFilesX86, "Antigravity", "Antigravity.exe"))
+		}
+	default:
+		candidates = []string{
+			execBinaryFromDesktop(desktopPath),
+			execBinaryFromDesktop(systemDesktopPath),
+			filepath.Join(home, "Applications", "Antigravity", "antigravity"),
+			"/usr/bin/antigravity",
+			"/usr/local/bin/antigravity",
+			"/opt/Antigravity/antigravity",
+			"/opt/antigravity/antigravity",
+		}
+	}
+	binName := "antigravity"
+	if runtime.GOOS == "windows" {
+		binName = "Antigravity.exe"
 	}
 	for _, dir := range filepath.SplitList(pathEnv) {
 		if dir != "" {
-			candidates = append(candidates, filepath.Join(dir, "antigravity"))
+			candidates = append(candidates, filepath.Join(dir, binName))
 		}
 	}
 	for _, c := range candidates {
@@ -238,6 +320,9 @@ func copyBinaryAtomic(srcPath, destPath string) error {
 		return err
 	}
 	_ = os.Chmod(tmp, 0o755)
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(destPath)
+	}
 	if err := os.Rename(tmp, destPath); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -258,7 +343,7 @@ func InstallPluginBundle(pluginDir, execPath string) (string, error) {
 		return "", err
 	}
 
-	destBin := filepath.Join(sidecarDir, "agy-composer")
+	destBin := filepath.Join(sidecarDir, binaryFileName())
 	if execPath != "" {
 		if err := copyBinaryAtomic(execPath, destBin); err != nil {
 			return "", err
@@ -414,7 +499,31 @@ type binMeta struct {
 }
 
 func renderBinWrapper(targetBinary string, port int) string {
+	if runtime.GOOS == "windows" || strings.HasSuffix(strings.ToLower(targetBinary), ".exe") {
+		return strings.Join([]string{
+			"@echo off",
+			"REM " + WrapperMarker,
+			fmt.Sprintf(`set "TARGET=%s"`, targetBinary),
+			fmt.Sprintf(`echo %%* | findstr /C:"--remote-debugging-port=" >nul && (start "" "%%TARGET%%" %%* & exit /b 0)`),
+			fmt.Sprintf(`start "" "%%TARGET%%" --remote-debugging-port=%d --remote-debugging-address=127.0.0.1 %%*`, port),
+			"",
+		}, "\r\n")
+	}
 	quoted := "'" + strings.ReplaceAll(targetBinary, "'", `'\''`) + "'"
+	if strings.HasSuffix(strings.ToLower(targetBinary), ".app") {
+		return strings.Join([]string{
+			"#!/usr/bin/env sh",
+			WrapperMarker,
+			"APP=" + quoted,
+			`for arg in "$@"; do`,
+			`  case "$arg" in`,
+			`    --remote-debugging-port=*) exec open -a "$APP" --args "$@" ;;`,
+			`  esac`,
+			`done`,
+			fmt.Sprintf(`exec open -a "$APP" --args --remote-debugging-port=%d --remote-debugging-address=127.0.0.1 "$@"`, port),
+			"",
+		}, "\n")
+	}
 	return strings.Join([]string{
 		"#!/usr/bin/env sh",
 		WrapperMarker,
@@ -535,6 +644,9 @@ func RenderSystemdUnit(execPath string) string {
 }
 
 func hasSystemdUser() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
 	return exec.Command("systemctl", "--user", "show-environment").Run() == nil
 }
 
@@ -547,7 +659,7 @@ func ReadDaemonPID(pidFile string) int {
 	if err != nil || pid <= 0 {
 		return 0
 	}
-	if err := syscall.Kill(pid, 0); err != nil {
+	if !isProcessAlive(pid) {
 		return 0
 	}
 	return pid
@@ -572,7 +684,7 @@ func StartDaemonBackground(p Paths, useSystemd bool) (string, int, error) {
 		return "pid", 0, err
 	}
 	cmd := exec.Command(p.ExecutablePath, "run")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detachCmd(cmd)
 	if err := cmd.Start(); err != nil {
 		return "pid", 0, err
 	}
@@ -589,7 +701,7 @@ func StopDaemonBackground(p Paths) {
 		}
 	}
 	if pid := ReadDaemonPID(p.PIDFile); pid > 0 {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
+		terminateProcess(pid)
 	}
 	_ = os.Remove(p.PIDFile)
 }
@@ -629,12 +741,24 @@ func InstallAll(port int, useSystemdMode bool, p Paths) (InstallResult, error) {
 		return InstallResult{}, err
 	}
 
-	desktop, err := PatchDesktopEntryWithSource(p.DesktopPath, p.SystemDesktopPath, p.BackupDir, cfg.CDPPort)
-	if err != nil {
-		return InstallResult{}, err
-	}
-	if !desktop.Skipped {
-		RefreshDesktopDatabase(p.DesktopPath)
+	var desktop DesktopPatchResult
+	var err error
+	switch runtime.GOOS {
+	case "windows":
+		desktop, err = patchWindowsShortcuts(p.BackupDir, cfg.CDPPort)
+		if err != nil {
+			return InstallResult{}, err
+		}
+	case "darwin":
+		desktop = DesktopPatchResult{Skipped: true}
+	default:
+		desktop, err = PatchDesktopEntryWithSource(p.DesktopPath, p.SystemDesktopPath, p.BackupDir, cfg.CDPPort)
+		if err != nil {
+			return InstallResult{}, err
+		}
+		if !desktop.Skipped {
+			RefreshDesktopDatabase(p.DesktopPath)
+		}
 	}
 
 	var binChanged, binSkipped bool
@@ -688,24 +812,38 @@ func InstallAll(port int, useSystemdMode bool, p Paths) (InstallResult, error) {
 
 	// Default: install as native Antigravity Plugin + Go Sidecar (managed by Antigravity)
 	removeSystemdUnit(p.SystemdUnitPath)
+	// Stop any running sidecar before replacing the binary (required on Windows, safe on Unix).
+	if pid := findRunningSidecarPID(p.PluginDir); pid > 0 {
+		terminateProcess(pid)
+		if runtime.GOOS == "windows" {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
 	pluginDir, err := InstallPluginBundle(p.PluginDir, p.ExecutablePath)
 	if err != nil {
 		return InstallResult{}, err
 	}
-	cliTarget := filepath.Join(pluginDir, "sidecars", "composer", "agy-composer")
+	cliTarget := filepath.Join(pluginDir, "sidecars", "composer", binaryFileName())
 	if _, err := os.Stat(cliTarget); err != nil {
 		cliTarget = p.ExecutablePath
 	}
 	if p.CLILinkPath != "" && cliTarget != "" {
 		_ = os.MkdirAll(filepath.Dir(p.CLILinkPath), 0o755)
-		if p.CLILinkPath != cliTarget {
-			_ = os.Remove(p.CLILinkPath)
-			_ = os.Symlink(cliTarget, p.CLILinkPath)
+		if filepath.Clean(p.CLILinkPath) != filepath.Clean(cliTarget) {
+			if runtime.GOOS == "windows" {
+				_ = copyBinaryAtomic(cliTarget, p.CLILinkPath)
+				ensureWindowsUserPath(filepath.Dir(p.CLILinkPath))
+			} else {
+				_ = os.Remove(p.CLILinkPath)
+				_ = os.Symlink(cliTarget, p.CLILinkPath)
+			}
 		}
 	}
-	// If an older sidecar process is already running, terminate it so Antigravity respawns the updated binary.
-	if pid := findRunningSidecarPID(p.PluginDir); pid > 0 {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
+	// If Antigravity already respawned the sidecar during install, nudge once more on Unix.
+	if runtime.GOOS != "windows" {
+		if pid := findRunningSidecarPID(p.PluginDir); pid > 0 {
+			terminateProcess(pid)
+		}
 	}
 
 	return InstallResult{
@@ -722,13 +860,23 @@ func InstallAll(port int, useSystemdMode bool, p Paths) (InstallResult, error) {
 func UninstallAll(p Paths) (desktopRestored bool, binRestored bool, pluginRemoved bool) {
 	StopDaemonBackground(p)
 	removeSystemdUnit(p.SystemdUnitPath)
-	pluginRemoved = RemovePluginBundle(p.PluginDir)
 	if pid := findRunningSidecarPID(p.PluginDir); pid > 0 {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
+		terminateProcess(pid)
+		if runtime.GOOS == "windows" {
+			time.Sleep(250 * time.Millisecond)
+		}
 	}
-	desktopRestored, _ = RestoreDesktopEntry(p.DesktopPath, p.BackupDir)
-	if desktopRestored {
-		RefreshDesktopDatabase(p.DesktopPath)
+	pluginRemoved = RemovePluginBundle(p.PluginDir)
+	switch runtime.GOOS {
+	case "windows":
+		desktopRestored, _ = restoreWindowsShortcuts(p.BackupDir)
+	case "darwin":
+		desktopRestored = false
+	default:
+		desktopRestored, _ = RestoreDesktopEntry(p.DesktopPath, p.BackupDir)
+		if desktopRestored {
+			RefreshDesktopDatabase(p.DesktopPath)
+		}
 	}
 	binRestored, _ = RestoreBinWrapper(p.BinPath, p.BackupDir)
 	if p.CLILinkPath != "" {
@@ -750,35 +898,6 @@ type InstallStatus struct {
 	ConfigPath       string
 }
 
-func findRunningSidecarPID(pluginDir string) int {
-	if pluginDir == "" {
-		return 0
-	}
-	target := filepath.Join(pluginDir, "sidecars", "composer", "agy-composer")
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return 0
-	}
-	selfPID := os.Getpid()
-	for _, ent := range entries {
-		if !ent.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(ent.Name())
-		if err != nil || pid <= 0 || pid == selfPID {
-			continue
-		}
-		cmdline, err := os.ReadFile(filepath.Join("/proc", ent.Name(), "cmdline"))
-		if err != nil {
-			continue
-		}
-		if strings.Contains(string(cmdline), target) {
-			return pid
-		}
-	}
-	return 0
-}
-
 func GetInstallStatus(p Paths) InstallStatus {
 	cfg := config.Load(p.ConfigDir)
 	st := InstallStatus{
@@ -791,8 +910,12 @@ func GetInstallStatus(p Paths) InstallStatus {
 	if _, err := os.Stat(filepath.Join(p.PluginDir, "plugin.json")); err == nil {
 		st.PluginInstalled = true
 	}
-	if b, err := os.ReadFile(p.DesktopPath); err == nil {
-		st.DesktopPatched = strings.Contains(string(b), fmt.Sprintf("--remote-debugging-port=%d", cfg.CDPPort))
+	if runtime.GOOS == "windows" {
+		st.DesktopPatched = hasPatchedWindowsShortcuts(p.BackupDir, cfg.CDPPort)
+	} else if p.DesktopPath != "" {
+		if b, err := os.ReadFile(p.DesktopPath); err == nil {
+			st.DesktopPatched = strings.Contains(string(b), fmt.Sprintf("--remote-debugging-port=%d", cfg.CDPPort))
+		}
 	}
 	if info, err := os.Lstat(p.BinPath); err == nil && info.Mode()&os.ModeSymlink == 0 {
 		if b, err := os.ReadFile(p.BinPath); err == nil {

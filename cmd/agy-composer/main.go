@@ -78,18 +78,30 @@ func main() {
 		} else if res.BinChanged {
 			binMsg = "installed (backup saved)"
 		}
+		launcherLabel := ".desktop"
+		if runtime.GOOS == "windows" {
+			launcherLabel = "shortcuts"
+		} else if runtime.GOOS == "darwin" {
+			launcherLabel = "app bundle"
+		}
 		fmt.Printf("Installed agy-composer %s (CDP port 127.0.0.1:%d):\n", injected.Version, res.CDPPort)
 		if res.PluginDir != "" {
 			fmt.Printf("  plugin dir  : %s\n", res.PluginDir)
 		}
-		fmt.Printf("  CLI symlink : %s\n", res.CLILinkPath)
-		fmt.Printf("  .desktop    : %s\n", desktopMsg)
+		fmt.Printf("  CLI path    : %s\n", res.CLILinkPath)
+		if runtime.GOOS != "darwin" {
+			fmt.Printf("  %-11s : %s\n", launcherLabel, desktopMsg)
+		}
 		fmt.Printf("  bin wrapper : %s\n", binMsg)
 		fmt.Printf("  mode        : %s\n", res.DaemonMode)
 
 		st := installer.GetInstallStatus(paths)
 		if !st.CDPReachable {
-			fmt.Println("\nNote: Restart Antigravity Desktop once so it launches with the CDP flag.")
+			if runtime.GOOS == "darwin" {
+				fmt.Printf("\nNote: Quit Antigravity Desktop and launch it via 'antigravity' (or: open -a Antigravity --args --remote-debugging-port=%d --remote-debugging-address=127.0.0.1).\n", res.CDPPort)
+			} else {
+				fmt.Println("\nNote: Restart Antigravity Desktop once so it launches with the CDP flag.")
+			}
 		} else {
 			fmt.Printf("  CDP live    : connected (%d workbench window(s))\n", st.WorkbenchTargets)
 		}

@@ -30,11 +30,14 @@ if [ -n "$LOCAL_ROOT" ]; then
   exec "$BIN" install "$@"
 fi
 
-OS=$(uname -s)
-if [ "$OS" != "Linux" ]; then
-  echo "Error: agy-composer currently supports Linux only (detected: $OS)." >&2
-  exit 1
-fi
+case "$(uname -s)" in
+  Linux)  OS="linux" ;;
+  Darwin) OS="darwin" ;;
+  *)
+    echo "Error: unsupported OS $(uname -s) (expected Linux or macOS; on Windows use install.ps1)." >&2
+    exit 1
+    ;;
+esac
 
 case "$(uname -m)" in
   x86_64|amd64) ARCH="amd64" ;;
@@ -46,7 +49,7 @@ case "$(uname -m)" in
 esac
 
 REPO="${AGY_COMPOSER_REPO:-ngochung04/agy-tools}"
-ASSET="agy-composer-linux-$ARCH"
+ASSET="agy-composer-$OS-$ARCH"
 if [ -n "${AGY_COMPOSER_VERSION:-}" ]; then
   URL="https://github.com/$REPO/releases/download/$AGY_COMPOSER_VERSION/$ASSET"
 else
@@ -68,6 +71,9 @@ else
 fi
 
 chmod +x "$TMP_BIN"
+if [ "$OS" = "darwin" ] && command -v xattr >/dev/null 2>&1; then
+  xattr -d com.apple.quarantine "$TMP_BIN" 2>/dev/null || true
+fi
 "$TMP_BIN" install "$@"
 
 case ":${PATH:-}:" in

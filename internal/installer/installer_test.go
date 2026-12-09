@@ -211,3 +211,14 @@ func TestDiscoverTargetBinaryAndCLISymlinkSurvivesTempRemoval(t *testing.T) {
 		t.Fatalf("expected CLI symlink removed on uninstall, stat err=%v", err)
 	}
 }
+
+func TestRenderBinWrapperCrossPlatform(t *testing.T) {
+	macWrap := renderBinWrapper("/Applications/Antigravity.app", 9229)
+	if !strings.Contains(macWrap, `open -a "$APP" --args --remote-debugging-port=9229 --remote-debugging-address=127.0.0.1`) {
+		t.Fatalf("unexpected macOS wrapper:\n%s", macWrap)
+	}
+	winWrap := renderBinWrapper(`C:\Program Files\Antigravity\Antigravity.exe`, 9229)
+	if !strings.Contains(winWrap, `@echo off`) || !strings.Contains(winWrap, `--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1`) {
+		t.Fatalf("unexpected Windows wrapper:\n%s", winWrap)
+	}
+}
