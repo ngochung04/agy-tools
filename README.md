@@ -1,84 +1,160 @@
-# agy-composer
+<div align="center">
+  <p>
+    <img src="assets/companions/kero.svg" alt="Kero" width="38" height="35" />&nbsp;&nbsp;
+    <img src="assets/companions/mimi.svg" alt="Mimi" width="38" height="35" />&nbsp;&nbsp;
+    <img src="assets/companions/yuzu.svg" alt="Yuzu" width="38" height="35" />&nbsp;&nbsp;
+    <img src="assets/companions/mochi.svg" alt="Mochi" width="38" height="35" />&nbsp;&nbsp;
+    <img src="assets/companions/poko.svg" alt="Poko" width="38" height="35" />
+  </p>
+  <h1>agy-composer</h1>
+  <p>
+    <strong>Live telemetry, rotating aurora indicators, titlebar quota, and pixel companions for Antigravity Desktop.</strong>
+  </p>
+  <p>
+    Pure Go · ~9 MB RAM · ~0% idle CPU · Zero external dependencies · Never modifies <code>app.asar</code>
+  </p>
+  <p>
+    <a href="#ui-demo">UI Demo</a> ·
+    <a href="#quick-install-linux">Install</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#cli--configuration">Configuration</a> ·
+    <a href="#uninstall">Uninstall</a>
+  </p>
+</div>
 
-Ultra-light pure-Go Antigravity plugin & sidecar (~9–10 MB RSS, ~0% idle CPU, zero external dependencies) that adds live telemetry, aurora glow indicators, and sidebar enhancements to Antigravity Desktop.
+---
 
-## Features
+## UI Demo
 
-- **Composer Context & Cache Hit Rate**: Displays `% used`, token count (`190k / 512k`), color-coded progress ring (green → yellow → orange → red), compaction count badge (`Nx`), `XX.XX%` prompt cache hit rate, `tok/s` output speed, and a full breakdown popover on hover. Syncs directly with Antigravity's live `contextWindowUsage` while updating via Linux `inotify` for instant feedback.
-- **Side Chat (`/btw`) Support**: Tracks both the main composer and open Side Chat panes independently.
-- **Sidebar Status & Running Indicators**:
-  - Quick Pin / Unpin button on hover (inline Archive hidden, still available in `⋮`).
-  - Side Chat and Swarm bee indicators (static when present, pulsing + worker count when actively running).
-  - Rotating aurora borders (`2.8s`, reduced-motion aware): soft aurora (`violet→orchid→pink→mint`) when a main session is running, honey-amber when Swarm workers are running, and cool cyan→blue→indigo when a Side Chat is running.
-- **Pixel Companions**: 5 draggable, 5-high stackable pixel-art companions above the main composer, each with a signature conditional effect (including the purple cat's rainbow aurora cape), beside 11 day/night pixel habitat props. They doze off when idle, chat autonomously via pixel speech bubbles (OpenAI-compatible / Ollama / Gemini API with offline fallback), and can be configured or toggled off via the in-IDE `🐾` settings popover or `features.pixelCompanions`.
-- **Sidebar Improvements**:
-  - Pinned sessions do not consume the 6-session unpinned Show Less quota.
-  - Auto-hide missing local project groups (`hideMissingProjects`).
-  - `Show More / Show Less` (6-item) pagination on standalone Conversations.
+<p align="center">
+  <img src="assets/demo-ui.png" alt="agy-composer UI Demo — Live Composer Telemetry, Aurora Glow, and Pixel Companions in Antigravity Desktop" width="100%" />
+</p>
 
-## Installation (Linux)
+---
 
-### One-Line Install (Prebuilt Binary, No Go Required)
+## Quick Install (Linux)
+
+### 1. One-Line Install *(recommended, no Go required)*
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ngochung04/agy-tools/main/install.sh | sh
 ```
 
-### Or From Source / Standalone Binary
+### 2. Restart Antigravity Desktop once
+
+Restart Antigravity Desktop after the first install so the local loopback CDP flag (`127.0.0.1:9229`) becomes active. Re-running the installer automatically upgrades and restarts the running sidecar.
+
+### Alternative Install Options
 
 ```bash
+# Optional systemd user service mode:
+curl -fsSL https://raw.githubusercontent.com/ngochung04/agy-tools/main/install.sh | sh -s -- --systemd
+
 # From a cloned repo (requires Go >= 1.22):
 ./install.sh
 
-# Or from a single downloaded binary:
+# From a standalone downloaded binary:
 chmod +x ./agy-composer && ./agy-composer install
 ```
 
-What `install` does:
-1. Installs the plugin bundle + binary into `~/.gemini/config/plugins/agy-composer/` (auto-started and supervised by Antigravity Desktop via `sidecar.json`).
-2. Finds Antigravity's `.desktop` launcher (`~/.local/share/applications/` or creates a user override from `/usr/share/applications/`) and binary wrapper at `~/.local/bin/antigravity` (with backups in `~/.config/agy-composer/backups/`) to pass `--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1`.
-3. Symlinks `~/.local/bin/agy-composer` to the installed plugin binary for CLI usage.
+<details>
+<summary>What <code>install</code> changes on your system (fully reversible)</summary>
 
-Restart Antigravity Desktop once after initial install so `--remote-debugging-port=9229` is active. Running install again automatically restarts the running sidecar with the updated binary.
+1. Installs the plugin bundle + Go sidecar binary to `~/.gemini/config/plugins/agy-composer/` (auto-supervised by Antigravity Desktop via `sidecar.json`).
+2. Patches Antigravity's `.desktop` launcher (`~/.local/share/applications/`) and binary wrapper (`~/.local/bin/antigravity`) to pass `--remote-debugging-port=9229 --remote-debugging-address=127.0.0.1`. Originals are backed up to `~/.config/agy-composer/backups/`.
+3. Symlinks `~/.local/bin/agy-composer` for CLI access.
+4. **Never modifies `app.asar`** or any Antigravity installation files.
 
-### Optional systemd Mode
+</details>
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/ngochung04/agy-tools/main/install.sh | sh -s -- --systemd
-# or locally:
-./install.sh --systemd
-```
+---
 
-### Uninstall
+## Features
 
-```bash
-./uninstall.sh
-# or
-agy-composer uninstall
-```
+### Composer Telemetry & Hover Breakdown
+- **Context Ring**: Live `% used` and token count (`190k / 512k`) with color-coded thresholds (`<70%` green → `70–84%` amber → `≥85%` red).
+- **Cache, Compaction & Speed**: Shows prompt cache hit rate (`⚡ 94.20%`), compaction counter (`2×`), and live output speed (`68 tok/s`).
+- **Hover Popover & Side Chat**: Hover for a full telemetry breakdown; tracks the main composer and Side Chat (`/btw`) panes independently via Linux `inotify`.
+
+### Titlebar Quota Pill
+- Displays remaining **5-hour** and **weekly** quota with live reset countdown right in the window titlebar, automatically highlighting warn/critical levels.
+
+### Sidebar Status & Rotating Aurora Borders
+- **3 Running States** (`2.8s` smooth rotating border, `prefers-reduced-motion` aware):
+  - **Soft Aurora** (`violet → pink → mint`) when the main session is running.
+  - **Honey-Amber** (`gold → amber → orange`) + pulsing `🐝 N` worker badge when Swarm workers are active.
+  - **Cool Cyan-Indigo** (`cyan → blue → indigo`) when only a Side Chat (`/btw`) is running.
+- **Cleaner Sidebar Navigation**:
+  - Hover Quick Pin / Unpin button (inline Archive hidden, still accessible via `⋮`).
+  - Pinned sessions do not consume the 6-item Show Less quota.
+  - Auto-hides missing local project groups (`hideMissingProjects`) and adds `Show More / Show Less` pagination for standalone conversations.
+
+### Pixel Companions (`🐾`)
+5 draggable, 5-high stackable pixel-art pets living in an 11-prop day/night habitat above the main composer:
+
+| Companion | Species | Signature Effect |
+| :--- | :--- | :--- |
+| <img src="assets/companions/mochi.svg" alt="Mochi" width="24" height="22" valign="middle" /> **Mochi** | Purple Cat | 🌈 Aurora Cape |
+| <img src="assets/companions/yuzu.svg" alt="Yuzu" width="24" height="22" valign="middle" /> **Yuzu** | Shiba | 🔥 Cheer Scarf |
+| <img src="assets/companions/kero.svg" alt="Kero" width="24" height="22" valign="middle" /> **Kero** | Mint Frog | 🪷 Lotus Hat |
+| <img src="assets/companions/poko.svg" alt="Poko" width="24" height="22" valign="middle" /> **Poko** | Sky Owl | 🌙 Starlight Hat |
+| <img src="assets/companions/mimi.svg" alt="Mimi" width="24" height="22" valign="middle" /> **Mimi** | Peach Bunny | 🌸 Blossom Crown · ☁️ Dream Cloud |
+
+- Reacts to live agent activity (Swarm bees, `/boost` power-up aura, idle dozing).
+- Optional autonomous pixel speech bubbles via **Ollama**, **OpenAI-compatible**, or **Gemini API** (with multi-key rotation, usage tracking, and built-in offline fallback).
+- Configure or disable anytime from the in-IDE **`🐾`** settings popover.
+
+### Chat & Editor Polish
+- Renders formatted user code blocks cleanly (including blocks containing autolinked URLs or inline elements).
+- Enhances the model picker for faster switching.
+
+---
 
 ## CLI & Configuration
 
 ```bash
-agy-composer status
-agy-composer config
-agy-composer config features.cache false
+agy-composer status          # Check plugin, launcher, daemon & CDP status
+agy-composer config          # Print current ~/.config/agy-composer/config.json
+agy-composer start | stop    # Manually start or stop the background daemon
+```
+
+Every setting in `~/.config/agy-composer/config.json` **hot-reloads automatically** without restarting the sidecar:
+
+```bash
+# Toggle individual features (all default to true)
 agy-composer config features.context false
+agy-composer config features.cache false
 agy-composer config features.speed false
 agy-composer config features.glow false
+agy-composer config features.titlebarQuota false
 agy-composer config features.sidebar false
 agy-composer config features.pinnedQuota false
 agy-composer config features.hideMissingProjects false
 agy-composer config features.standaloneShowMore false
 agy-composer config features.codeBlock false
+agy-composer config features.modelPicker false
 agy-composer config features.pixelCompanions false
-agy-composer config companions.dayNightMode auto   # auto | day | night
-agy-composer config glowMode active        # always | active | off
-agy-composer config showExactOnBar true    # compact vs exact numbers
-agy-composer config modelLimits.gemini-4-* 512000
+
+# Appearance & behavior
+agy-composer config glowMode active                  # always | active | off
+agy-composer config showExactOnBar true              # exact tokens vs compact (190k)
+agy-composer config companions.dayNightMode auto     # auto | day | night
+agy-composer config modelLimits.gemini-4-* 512000    # custom context window override
 ```
 
-Config changes in `~/.config/agy-composer/config.json` hot-reload automatically without restarting the sidecar.
+---
+
+## Uninstall
+
+Restores backed-up launchers, stops the sidecar/service, and removes the plugin cleanly:
+
+```bash
+agy-composer uninstall
+# or from a cloned repo:
+./uninstall.sh
+```
+
+---
 
 ## Development
 
