@@ -9,7 +9,7 @@ Ultra-light pure-Go Antigravity plugin & sidecar (~9–10 MB RSS, ~0% idle CPU, 
 - **Sidebar Status & Running Indicators**:
   - Quick Pin / Unpin button on hover (inline Archive hidden, still available in `⋮`).
   - Side Chat and Swarm bee indicators (static when present, pulsing + worker count when actively running).
-  - Rotating aurora borders (`1.4s`): warm rainbow when a main session is running, honey-amber when Swarm workers are running, and cool cyan→blue→indigo when a Side Chat is running.
+  - Rotating aurora borders (`2.8s`, reduced-motion aware): soft aurora (`violet→orchid→pink→mint`) when a main session is running, honey-amber when Swarm workers are running, and cool cyan→blue→indigo when a Side Chat is running.
 - **Pixel Companions**: 5 draggable, 5-high stackable pixel-art companions above the main composer, each with a signature conditional effect (including the purple cat's rainbow aurora cape), beside 11 day/night pixel habitat props. They doze off when idle, chat autonomously via pixel speech bubbles (OpenAI-compatible / Ollama / Gemini API with offline fallback), and can be configured or toggled off via the in-IDE `🐾` settings popover or `features.pixelCompanions`.
 - **Sidebar Improvements**:
   - Pinned sessions do not consume the 6-session unpinned Show Less quota.

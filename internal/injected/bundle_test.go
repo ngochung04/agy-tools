@@ -586,3 +586,37 @@ console.log(JSON.stringify(out));
 		t.Fatalf("expected generating chat payload to include cat:cape, got %+v", res.GenPayload.ActiveEffects)
 	}
 }
+
+func TestSoftAuroraBorderCSS(t *testing.T) {
+	for _, want := range []string{
+		"rgba(192, 132, 252, 0.90)",
+		"rgba(244, 114, 182, 0.84)",
+		"rgba(94, 234, 212, 0.76)",
+		"agy-border-spin 2.8s linear infinite",
+		"agy-aurora-shimmer 2.0s ease-in-out infinite",
+		"--agy-spin-angle: 140deg;",
+	} {
+		if !strings.Contains(cssText, want) {
+			t.Fatalf("expected composer-ui.css to contain Soft Aurora rule %q", want)
+		}
+	}
+	if strings.Contains(cssText, "agy-border-spin 1.4s") {
+		t.Fatalf("expected legacy 1.4s sidebar border spin to be replaced with 2.8s")
+	}
+}
+
+func TestHabitatBackgroundBundled(t *testing.T) {
+	script := BuildInjectionScript()
+	for _, want := range []string{
+		"drawHabitatBackground",
+		"drawRadialGlowOn",
+		"drawPixelGroundOn",
+		"propsCacheTheme",
+		"destination-in",
+		"rgba(253, 224, 71, 0.24)",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("expected pixel-companions injection script to contain %q", want)
+		}
+	}
+}

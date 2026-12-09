@@ -388,7 +388,6 @@
   let ctx = null;
   let tooltipEl = null;
   let bubbleEl = null;
-  let bubbleBadgeEl = null;
   let bubbleTextEl = null;
   let bubbleShimmerEl = null;
   let gearEl = null;
@@ -415,17 +414,11 @@
   let rectSyncAt = 0;
   let tick = 0;
 
-  const BUBBLE_ICONS = {
-    cat: '✦',
-    shiba: '⚡',
-    frog: '🫧',
-    owl: '★',
-    bunny: '✿',
-  };
   const spriteCache = new Map();
   let propsCacheCanvas = null;
   let propsCacheW = 0;
   let propsCacheNight = null;
+  let propsCacheTheme = null;
   const posCache = new Map();
   const sortedPets = [];
 
@@ -993,9 +986,6 @@
     }
     activeSpeech = speechQueue.shift();
     if (bubbleEl) {
-      if (bubbleBadgeEl) {
-        bubbleBadgeEl.textContent = BUBBLE_ICONS[activeSpeech.pet] || '✦';
-      }
       if (bubbleTextEl) {
         bubbleTextEl.textContent = activeSpeech.text;
       } else {
@@ -1076,12 +1066,9 @@
     const shimmerBar = doc.createElement('span');
     shimmerBar.className = 'agy-bubble-shimmer-bar';
     bubbleShimmerEl.appendChild(shimmerBar);
-    bubbleBadgeEl = doc.createElement('span');
-    bubbleBadgeEl.className = 'agy-bubble-badge';
     bubbleTextEl = doc.createElement('span');
     bubbleTextEl.className = 'agy-bubble-text';
     bubbleEl.appendChild(bubbleShimmerEl);
-    bubbleEl.appendChild(bubbleBadgeEl);
     bubbleEl.appendChild(bubbleTextEl);
     hostEl.appendChild(bubbleEl);
 
@@ -1549,7 +1536,163 @@
   ];
   const MOON_PAL = { Y: '#fef08a' };
 
+  function drawRadialGlowOn(targetCtx, cx, cy, r, innerRgba, midRgba) {
+    if (!targetCtx || typeof targetCtx.createRadialGradient !== 'function' || typeof targetCtx.arc !== 'function') {
+      return;
+    }
+    const g = targetCtx.createRadialGradient(cx, cy, 1, cx, cy, r);
+    g.addColorStop(0, innerRgba);
+    g.addColorStop(0.5, midRgba);
+    g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    targetCtx.fillStyle = g;
+    targetCtx.beginPath();
+    targetCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    targetCtx.fill();
+  }
+
+  function drawPixelHillsOn(targetCtx, width, by, color, heights) {
+    targetCtx.fillStyle = color;
+    const step = 4;
+    for (let x = 0; x < width; x += step) {
+      const u = x / width;
+      let h = 0;
+      for (const [freq, phase, amp] of heights) {
+        h += (Math.sin(u * Math.PI * freq + phase) + 1) * 0.5 * amp;
+      }
+      const ph = Math.max(2, Math.round(h / 2) * 2);
+      targetCtx.fillRect(x, by - ph, step, ph);
+    }
+  }
+
+  function drawPixelGroundOn(targetCtx, width, by, isNight) {
+    const pond = PROPS.find((p) => p.id === 'pond');
+    const pondW = pond ? pond.w : 42;
+    const pondLeft = pond ? Math.round(pond.fx * width) - Math.round(pondW / 2) + 2 : width;
+    const pondRight = pondLeft + pondW - 4;
+
+    const soil = isNight ? 'rgba(30, 27, 56, 0.82)' : 'rgba(134, 197, 130, 0.55)';
+    const grass = isNight ? 'rgba(52, 92, 104, 0.72)' : 'rgba(74, 180, 108, 0.78)';
+    const tuft = isNight ? 'rgba(94, 234, 212, 0.34)' : 'rgba(34, 197, 94, 0.75)';
+    const pebble = isNight ? 'rgba(148, 163, 184, 0.28)' : 'rgba(120, 113, 108, 0.35)';
+
+    const drawSeg = (x1, x2) => {
+      if (x2 <= x1) return;
+      targetCtx.fillStyle = soil;
+      targetCtx.fillRect(x1, by - 2, x2 - x1, 2);
+      targetCtx.fillStyle = grass;
+      targetCtx.fillRect(x1, by - 4, x2 - x1, 2);
+    };
+    drawSeg(6, pondLeft - 2);
+    drawSeg(pondRight + 2, width - 6);
+
+    for (let x = 14; x < width - 14; x += 18) {
+      if (x > pondLeft - 8 && x < pondRight + 8) continue;
+      const hash = (x * 17) % 11;
+      if (hash < 6) {
+        targetCtx.fillStyle = tuft;
+        targetCtx.fillRect(x, by - 6, 2, 2);
+        if (hash < 3) targetCtx.fillRect(x + 2, by - 5, 2, 1);
+      } else if (hash === 7) {
+        targetCtx.fillStyle = pebble;
+        targetCtx.fillRect(x, by - 2, 4, 2);
+      }
+    }
+  }
+
+  function drawHabitatBackground(targetCtx, isNight) {
+    if (!targetCtx || W <= 0 || typeof targetCtx.createLinearGradient !== 'function') return;
+    const by = STAGE_H;
+    const skyH = 60;
+    const isLightIde = theme === 'light';
+
+    // 1. Soft fading horizon sky (strictly 0% alpha at top edge)
+    const grad = targetCtx.createLinearGradient(0, by - skyH, 0, by);
+    if (isNight) {
+      grad.addColorStop(0, 'rgba(20, 18, 46, 0)');
+      grad.addColorStop(0.55, 'rgba(28, 22, 62, 0.22)');
+      grad.addColorStop(1, 'rgba(24, 20, 52, 0.44)');
+    } else if (!isLightIde) {
+      // Warm golden-amber sunlit mist for Dark IDE
+      grad.addColorStop(0, 'rgba(251, 191, 36, 0)');
+      grad.addColorStop(0.50, 'rgba(245, 158, 11, 0.14)');
+      grad.addColorStop(1, 'rgba(253, 224, 71, 0.24)');
+    } else {
+      // Soft warm honey-sunlight mist for Light IDE
+      grad.addColorStop(0, 'rgba(253, 224, 71, 0)');
+      grad.addColorStop(0.55, 'rgba(254, 240, 138, 0.28)');
+      grad.addColorStop(1, 'rgba(253, 230, 138, 0.44)');
+    }
+    targetCtx.fillStyle = grad;
+    targetCtx.fillRect(0, by - skyH, W, skyH);
+
+    // 2. Subtle Soft Aurora ribbon (Night) OR warm sunbeam halo (Day)
+    if (isNight && typeof targetCtx.bezierCurveTo === 'function') {
+      const aur = targetCtx.createLinearGradient(W * 0.14, by - 44, W * 0.88, by - 20);
+      aur.addColorStop(0, 'rgba(124, 92, 255, 0)');
+      aur.addColorStop(0.28, 'rgba(124, 92, 255, 0.14)');
+      aur.addColorStop(0.52, 'rgba(192, 132, 252, 0.16)');
+      aur.addColorStop(0.72, 'rgba(244, 114, 182, 0.11)');
+      aur.addColorStop(0.88, 'rgba(94, 234, 212, 0.13)');
+      aur.addColorStop(1, 'rgba(94, 234, 212, 0)');
+      targetCtx.fillStyle = aur;
+      targetCtx.beginPath();
+      targetCtx.moveTo(W * 0.12, by - 36);
+      targetCtx.bezierCurveTo(W * 0.34, by - 54, W * 0.62, by - 26, W * 0.88, by - 44);
+      targetCtx.lineTo(W * 0.88, by - 24);
+      targetCtx.bezierCurveTo(W * 0.62, by - 12, W * 0.34, by - 34, W * 0.12, by - 20);
+      targetCtx.closePath();
+      targetCtx.fill();
+    } else if (!isNight && typeof targetCtx.createRadialGradient === 'function') {
+      const sunX = W * 0.30;
+      const sunG = targetCtx.createRadialGradient(sunX, by - 34, 4, sunX, by - 30, Math.min(180, W * 0.36));
+      sunG.addColorStop(0, 'rgba(254, 240, 138, 0.22)');
+      sunG.addColorStop(0.45, 'rgba(251, 191, 36, 0.10)');
+      sunG.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      targetCtx.fillStyle = sunG;
+      targetCtx.fillRect(0, by - skyH, W, skyH);
+    }
+
+    // 3. Subtle distant rolling pixel hills
+    const hillColor1 = isNight
+      ? 'rgba(49, 46, 98, 0.34)'
+      : (isLightIde ? 'rgba(217, 168, 78, 0.26)' : 'rgba(180, 132, 52, 0.26)');
+    const hillColor2 = isNight
+      ? 'rgba(34, 38, 74, 0.44)'
+      : (isLightIde ? 'rgba(120, 176, 102, 0.32)' : 'rgba(116, 148, 72, 0.30)');
+    drawPixelHillsOn(targetCtx, W, by - 2, hillColor1, [[1.8, 0.4, 16], [3.5, 1.9, 8]]);
+    drawPixelHillsOn(targetCtx, W, by - 2, hillColor2, [[2.4, 2.2, 10], [5.0, 0.6, 5]]);
+
+    // 4. Feather mask: strictly 100% transparent at top edge + smooth left/right melt
+    if (typeof targetCtx.save === 'function' && typeof targetCtx.restore === 'function') {
+      targetCtx.save();
+      targetCtx.globalCompositeOperation = 'destination-in';
+      const fadeTopY = by - skyH;
+      const vMask = targetCtx.createLinearGradient(0, fadeTopY, 0, by - 22);
+      vMask.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      vMask.addColorStop(0.35, 'rgba(0, 0, 0, 0.22)');
+      vMask.addColorStop(0.75, 'rgba(0, 0, 0, 0.80)');
+      vMask.addColorStop(1, 'rgba(0, 0, 0, 1)');
+      targetCtx.fillStyle = vMask;
+      targetCtx.fillRect(0, fadeTopY, W, by - fadeTopY);
+
+      const hMask = targetCtx.createLinearGradient(0, 0, W, 0);
+      const edgeFrac = Math.min(0.06, 22 / Math.max(W, 1));
+      hMask.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      hMask.addColorStop(edgeFrac, 'rgba(0, 0, 0, 1)');
+      hMask.addColorStop(1 - edgeFrac, 'rgba(0, 0, 0, 1)');
+      hMask.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      targetCtx.fillStyle = hMask;
+      targetCtx.fillRect(0, 0, W, by);
+      targetCtx.restore();
+    }
+
+    // 5. Crisp pixel ground strip anchoring props & pets
+    drawPixelGroundOn(targetCtx, W, by, isNight);
+  }
+
   function drawPropsStatic(targetCtx, isNight) {
+    drawHabitatBackground(targetCtx, isNight);
+
     for (const prop of PROPS) {
       const cx = Math.round(prop.fx * W);
       const bx = cx - Math.round(prop.w / 2);
@@ -1559,15 +1702,20 @@
         case 'sky-orb': {
           const ox = cx - 8, oy = by - 44;
           if (!isNight) {
+            drawRadialGlowOn(targetCtx, ox + 8, oy + 8, 16, 'rgba(253, 224, 71, 0.30)', 'rgba(251, 191, 36, 0.10)');
             pxOn(targetCtx, ox + 3, oy + 3, 10, 10, '#fbbf24');
             pxOn(targetCtx, ox + 5, oy + 5, 6, 6, '#fef08a');
           } else {
+            drawRadialGlowOn(targetCtx, ox + 6, oy + 6, 15, 'rgba(254, 240, 138, 0.20)', 'rgba(196, 181, 253, 0.06)');
             drawGridOn(targetCtx, MOON_GRID, MOON_PAL, ox, oy, false);
           }
           break;
         }
         case 'cottage': {
           const x = bx, y = by - 26;
+          if (isNight) {
+            drawRadialGlowOn(targetCtx, x + 19, y + 17, 15, 'rgba(253, 224, 71, 0.24)', 'rgba(251, 191, 36, 0.07)');
+          }
           pxOn(targetCtx, x + 20, y - 4, 4, 8, isNight ? '#475569' : '#94a3b8');
           const roof = isNight ? '#4c1d95' : '#e11d48';
           pxOn(targetCtx, x + 4, y, 22, 4, roof);
@@ -1577,10 +1725,6 @@
           pxOn(targetCtx, x + 6, y + 16, 6, 10, isNight ? '#78350f' : '#b45309');
           pxOn(targetCtx, x + 15, y + 14, 8, 6, isNight ? '#fde047' : '#38bdf8');
           pxOn(targetCtx, x + 18, y + 14, 2, 6, isNight ? '#f59e0b' : '#ffffff');
-          if (isNight) {
-            targetCtx.fillStyle = 'rgba(253, 224, 71, 0.16)';
-            targetCtx.fillRect(x + 11, y + 11, 16, 12);
-          }
           break;
         }
         case 'tree': {
@@ -1607,6 +1751,9 @@
         }
         case 'sprout': {
           const x = cx - 7, y = by - 16;
+          if (isNight) {
+            drawRadialGlowOn(targetCtx, cx, y + 3, 12, 'rgba(34, 211, 238, 0.28)', 'rgba(168, 85, 247, 0.08)');
+          }
           pxOn(targetCtx, x + 2, y + 8, 10, 2, '#ea580c');
           pxOn(targetCtx, x + 3, y + 10, 8, 6, '#c2410c');
           if (!isNight) {
@@ -1618,8 +1765,6 @@
             pxOn(targetCtx, x + 2, y + 1, 10, 4, '#22d3ee');
             pxOn(targetCtx, x + 4, y, 6, 2, '#a855f7');
             pxOn(targetCtx, x + 5, y + 2, 2, 2, '#f0f9ff');
-            targetCtx.fillStyle = 'rgba(34, 211, 238, 0.22)';
-            targetCtx.fillRect(x, y - 2, 14, 10);
           }
           break;
         }
@@ -1674,7 +1819,7 @@
 
   function ensurePropsCache(isNight) {
     if (W <= 0) return null;
-    if (propsCacheCanvas && propsCacheW === W && propsCacheNight === isNight) {
+    if (propsCacheCanvas && propsCacheW === W && propsCacheNight === isNight && propsCacheTheme === theme) {
       return propsCacheCanvas;
     }
     const c = propsCacheCanvas || doc.createElement('canvas');
@@ -1689,10 +1834,12 @@
     propsCacheCanvas = c;
     propsCacheW = W;
     propsCacheNight = isNight;
+    propsCacheTheme = theme;
     return c;
   }
 
   const NIGHT_STARS = [[0, 3, 0], [10, 0, 10], [20, 5, 22], [6, 10, 30], [16, 10, 16]];
+  const AMBIENT_NIGHT_STARS = [[0.10, 48, 0], [0.22, 42, 7], [0.43, 50, 14], [0.58, 44, 21], [0.76, 48, 28], [0.91, 40, 35]];
 
   function drawProps(isNight) {
     const cached = ensurePropsCache(isNight);
@@ -1705,6 +1852,12 @@
     // Animated prop accents only (~10 lightweight draws)
     const t = tick;
     const by = STAGE_H;
+    if (isNight) {
+      for (const [fx, dy, ph] of AMBIENT_NIGHT_STARS) {
+        const bright = ((t + ph) % 42) < 28;
+        px(Math.round(fx * W), by - dy, 2, 2, bright ? 'rgba(226, 232, 240, 0.55)' : 'rgba(148, 163, 184, 0.24)');
+      }
+    }
     for (const prop of PROPS) {
       const cx = Math.round(prop.fx * W);
       const bx = cx - Math.round(prop.w / 2);
@@ -1753,22 +1906,21 @@
         }
         case 'lantern': {
           if (isNight) {
-            const x = cx - 5, y = by - 32;
-            const flick = 0.18 + Math.sin(t * 0.3) * 0.04;
-            ctx.fillStyle = `rgba(251, 191, 36, ${flick.toFixed(2)})`;
-            ctx.fillRect(x - 6, y - 2, 22, 18);
+            const y = by - 32;
+            const flick = 0.26 + Math.sin(t * 0.25) * 0.04;
+            drawRadialGlowOn(ctx, cx, y + 7, 18, `rgba(253, 224, 71, ${flick.toFixed(2)})`, `rgba(251, 191, 36, ${(flick * 0.34).toFixed(2)})`);
           }
           break;
         }
         case 'campfire': {
           if (isNight) {
             const x = cx - 10, y = by - 18;
+            const flick = 0.28 + Math.sin(t * 0.32) * 0.05;
+            drawRadialGlowOn(ctx, cx, y + 10, 18, `rgba(249, 115, 22, ${flick.toFixed(2)})`, `rgba(250, 204, 21, ${(flick * 0.34).toFixed(2)})`);
             const f = Math.floor(t / 5) % 3;
             px(x + 5, y + 6 - (f === 1 ? 2 : 0), 10, 8, '#f97316');
             px(x + 7, y + 8 - (f === 2 ? 2 : 0), 6, 6, '#facc15');
             px(x + 9, y + 3 - f, 2, 3, '#ef4444');
-            ctx.fillStyle = 'rgba(249, 115, 22, 0.2)';
-            ctx.fillRect(x - 2, y + 2, 24, 16);
           }
           break;
         }
@@ -3503,7 +3655,6 @@
     ctx = null;
     tooltipEl = null;
     bubbleEl = null;
-    bubbleBadgeEl = null;
     bubbleTextEl = null;
     bubbleShimmerEl = null;
     gearEl = null;
@@ -3511,6 +3662,7 @@
     propsCacheCanvas = null;
     propsCacheW = 0;
     propsCacheNight = null;
+    propsCacheTheme = null;
     posCache.clear();
     sortedPets.length = 0;
     hitboxes.clear();

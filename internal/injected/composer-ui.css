@@ -248,13 +248,11 @@
   background: linear-gradient(
     90deg,
     transparent 0%,
-    transparent 28%,
-    rgba(124, 92, 255, 0.72) 40%,
-    rgba(236, 72, 153, 0.85) 52%,
-    rgba(239, 68, 68, 0.9) 60%,
-    rgba(249, 115, 22, 0.86) 72%,
-    rgba(234, 179, 8, 0.78) 84%,
-    rgba(101, 163, 13, 0.58) 95%,
+    transparent 16%,
+    rgba(124, 92, 255, 0.72) 34%,
+    rgba(192, 132, 252, 0.82) 52%,
+    rgba(244, 114, 182, 0.72) 70%,
+    rgba(94, 234, 212, 0.60) 86%,
     transparent 100%
   );
 }
@@ -270,13 +268,11 @@
   background: linear-gradient(
     90deg,
     transparent 0%,
-    transparent 26%,
-    rgba(124, 92, 255, 0.24) 40%,
-    rgba(236, 72, 153, 0.28) 52%,
-    rgba(239, 68, 68, 0.30) 60%,
-    rgba(249, 115, 22, 0.28) 72%,
-    rgba(234, 179, 8, 0.24) 84%,
-    rgba(101, 163, 13, 0.16) 95%,
+    transparent 14%,
+    rgba(124, 92, 255, 0.22) 34%,
+    rgba(192, 132, 252, 0.26) 52%,
+    rgba(244, 114, 182, 0.20) 70%,
+    rgba(94, 234, 212, 0.16) 86%,
     transparent 100%
   );
   filter: blur(4px);
@@ -286,11 +282,11 @@
 
 #agy-composer-glow.agy-glow-active,
 .agy-composer-glow.agy-glow-active {
-  animation: agy-aurora-shimmer 1.4s ease-in-out infinite;
+  animation: agy-aurora-shimmer 2.0s ease-in-out infinite;
 }
 
 @keyframes agy-aurora-shimmer {
-  0%, 100% { opacity: 0.78; }
+  0%, 100% { opacity: 0.72; }
   50% { opacity: 1; }
 }
 
@@ -520,7 +516,7 @@ html[data-agy-sidebar="on"] [data-testid="conversation-row-sidebar"] [data-testi
   }
 }
 
-/* Pure CSS rotating aurora border replacing white inset ring on running sessions */
+/* Pure CSS rotating Soft Aurora border (violet -> orchid -> soft pink -> mint) replacing white inset ring on running sessions */
 html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"]:has([data-testid="status-loading-spinner"]) {
   box-shadow: none !important;
   border-color: transparent !important;
@@ -536,21 +532,19 @@ html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversati
   z-index: 3;
   background: conic-gradient(
     from var(--agy-spin-angle),
-    rgba(124, 92, 255, 0.18) 0deg,
-    rgba(124, 92, 255, 0.18) 65deg,
-    rgba(124, 92, 255, 0.88) 125deg,
-    rgba(236, 72, 153, 0.94) 175deg,
-    rgba(239, 68, 68, 0.96) 215deg,
-    rgba(249, 115, 22, 0.94) 255deg,
-    rgba(234, 179, 8, 0.88) 295deg,
-    rgba(101, 163, 13, 0.78) 330deg,
-    rgba(124, 92, 255, 0.18) 360deg
+    rgba(124, 92, 255, 0.14) 0deg,
+    rgba(124, 92, 255, 0.14) 85deg,
+    rgba(124, 92, 255, 0.86) 150deg,
+    rgba(192, 132, 252, 0.90) 205deg,
+    rgba(244, 114, 182, 0.84) 260deg,
+    rgba(94, 234, 212, 0.76) 315deg,
+    rgba(124, 92, 255, 0.14) 360deg
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
-  animation: agy-border-spin 1.4s linear infinite;
+  animation: agy-border-spin 2.8s linear infinite;
 }
 
 html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"]:has([data-testid="status-loading-spinner"])::before {
@@ -559,7 +553,7 @@ html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversati
 
 html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"]:has([data-testid="status-loading-spinner"])::after {
   padding: 2.5px;
-  opacity: 0.28;
+  opacity: 0.20;
 }
 
 /* Warm honey-gold -> amber -> orange aurora border when Swarm workers are running (and main is idle) */
@@ -578,19 +572,19 @@ html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversati
   z-index: 3;
   background: conic-gradient(
     from var(--agy-spin-angle),
-    rgba(245, 158, 11, 0.16) 0deg,
-    rgba(245, 158, 11, 0.16) 65deg,
-    rgba(250, 204, 21, 0.92) 135deg,
-    rgba(245, 158, 11, 0.96) 205deg,
-    rgba(249, 115, 22, 0.92) 270deg,
-    rgba(234, 179, 8, 0.78) 325deg,
-    rgba(245, 158, 11, 0.16) 360deg
+    rgba(245, 158, 11, 0.14) 0deg,
+    rgba(245, 158, 11, 0.14) 75deg,
+    rgba(250, 204, 21, 0.90) 145deg,
+    rgba(245, 158, 11, 0.94) 215deg,
+    rgba(249, 115, 22, 0.86) 275deg,
+    rgba(234, 179, 8, 0.72) 325deg,
+    rgba(245, 158, 11, 0.14) 360deg
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
-  animation: agy-border-spin 1.4s linear infinite;
+  animation: agy-border-spin 2.8s linear infinite;
 }
 
 html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"][data-agy-swarm-running="1"]:not(:has([data-testid="status-loading-spinner"]))::before {
@@ -599,7 +593,7 @@ html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversati
 
 html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"][data-agy-swarm-running="1"]:not(:has([data-testid="status-loading-spinner"]))::after {
   padding: 2.5px;
-  opacity: 0.28;
+  opacity: 0.22;
 }
 
 /* Cool cyan -> blue -> indigo aurora border when ONLY a side chat (/btw) is running */
@@ -618,19 +612,19 @@ html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversati
   z-index: 3;
   background: conic-gradient(
     from var(--agy-spin-angle),
-    rgba(56, 189, 248, 0.16) 0deg,
-    rgba(56, 189, 248, 0.16) 65deg,
-    rgba(6, 182, 212, 0.90) 130deg,
-    rgba(59, 130, 246, 0.95) 200deg,
-    rgba(99, 102, 241, 0.92) 265deg,
-    rgba(139, 92, 246, 0.80) 320deg,
-    rgba(56, 189, 248, 0.16) 360deg
+    rgba(56, 189, 248, 0.14) 0deg,
+    rgba(56, 189, 248, 0.14) 75deg,
+    rgba(6, 182, 212, 0.88) 140deg,
+    rgba(59, 130, 246, 0.92) 210deg,
+    rgba(99, 102, 241, 0.88) 275deg,
+    rgba(139, 92, 246, 0.72) 325deg,
+    rgba(56, 189, 248, 0.14) 360deg
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
-  animation: agy-border-spin 1.4s linear infinite;
+  animation: agy-border-spin 2.8s linear infinite;
 }
 
 html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"][data-agy-side-running="1"]:not([data-agy-swarm-running="1"]):not(:has([data-testid="status-loading-spinner"]))::before {
@@ -639,7 +633,24 @@ html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversati
 
 html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"][data-agy-side-running="1"]:not([data-agy-swarm-running="1"]):not(:has([data-testid="status-loading-spinner"]))::after {
   padding: 2.5px;
-  opacity: 0.28;
+  opacity: 0.22;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #agy-composer-glow.agy-glow-active,
+  .agy-composer-glow.agy-glow-active {
+    animation: none;
+  }
+
+  html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"]:has([data-testid="status-loading-spinner"])::before,
+  html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"]:has([data-testid="status-loading-spinner"])::after,
+  html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"][data-agy-swarm-running="1"]:not(:has([data-testid="status-loading-spinner"]))::before,
+  html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"][data-agy-swarm-running="1"]:not(:has([data-testid="status-loading-spinner"]))::after,
+  html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"][data-agy-side-running="1"]:not([data-agy-swarm-running="1"]):not(:has([data-testid="status-loading-spinner"]))::before,
+  html[data-agy-sidebar="on"][data-agy-sidebar-glow="on"] [data-testid="conversation-row-sidebar"][data-agy-side-running="1"]:not([data-agy-swarm-running="1"]):not(:has([data-testid="status-loading-spinner"]))::after {
+    animation: none;
+    --agy-spin-angle: 140deg;
+  }
 }
 
 /* ==========================================================================
@@ -1540,9 +1551,8 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   top: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   pointer-events: none;
-  padding: 5px 10px 5px 8px;
+  padding: 5px 10px;
   border-radius: 10px;
   font-size: 11.5px;
   line-height: 1.35;
@@ -1570,18 +1580,6 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   background: inherit;
   border-right: inherit;
   border-bottom: inherit;
-}
-
-.agy-bubble-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  font-size: 10px;
-  line-height: 1;
-  flex-shrink: 0;
 }
 
 .agy-bubble-text {
@@ -1623,19 +1621,11 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   border-radius: 10px 10px 10px 3px;
   box-shadow: 0 4px 14px rgba(139, 92, 246, 0.28);
 }
-.agy-companion-bubble[data-agy-pet="cat"] .agy-bubble-badge {
-  background: rgba(168, 85, 247, 0.22);
-  color: #d8b4fe;
-}
 .agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="cat"] {
   background: #faf5ff;
   color: #3b0764;
   border-color: rgba(147, 51, 234, 0.45);
   box-shadow: 0 3px 10px rgba(124, 58, 237, 0.14);
-}
-.agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="cat"] .agy-bubble-badge {
-  background: rgba(147, 51, 234, 0.14);
-  color: #7e22ce;
 }
 
 /* Yuzu (shiba): Warm amber comic accent */
@@ -1647,20 +1637,12 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   border-radius: 10px;
   box-shadow: 0 4px 12px rgba(245, 158, 66, 0.22);
 }
-.agy-companion-bubble[data-agy-pet="shiba"] .agy-bubble-badge {
-  background: rgba(245, 158, 66, 0.22);
-  color: #fcd34d;
-}
 .agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="shiba"] {
   background: #fffbeb;
   color: #78350f;
   border-color: rgba(217, 119, 6, 0.45);
   border-bottom: 2px solid #f59e42;
   box-shadow: 0 3px 10px rgba(217, 119, 6, 0.14);
-}
-.agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="shiba"] .agy-bubble-badge {
-  background: rgba(245, 158, 66, 0.18);
-  color: #b45309;
 }
 
 /* Kero (frog): Mint pond bubble */
@@ -1671,19 +1653,11 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   border-radius: 14px;
   box-shadow: 0 4px 12px rgba(34, 197, 94, 0.22);
 }
-.agy-companion-bubble[data-agy-pet="frog"] .agy-bubble-badge {
-  background: rgba(74, 222, 128, 0.2);
-  color: #86efac;
-}
 .agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="frog"] {
   background: #f0fdf4;
   color: #14532d;
   border-color: rgba(22, 163, 74, 0.42);
   box-shadow: 0 3px 10px rgba(22, 163, 74, 0.13);
-}
-.agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="frog"] .agy-bubble-badge {
-  background: rgba(34, 197, 94, 0.16);
-  color: #15803d;
 }
 
 /* Poko (owl): Starlight sky scholar */
@@ -1694,19 +1668,11 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   border-radius: 6px;
   box-shadow: 0 4px 12px rgba(56, 189, 248, 0.22);
 }
-.agy-companion-bubble[data-agy-pet="owl"] .agy-bubble-badge {
-  background: rgba(56, 189, 248, 0.2);
-  color: #fde047;
-}
 .agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="owl"] {
   background: #f0f9ff;
   color: #0c4a6e;
   border-color: rgba(2, 132, 199, 0.42);
   box-shadow: 0 3px 10px rgba(2, 132, 199, 0.13);
-}
-.agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="owl"] .agy-bubble-badge {
-  background: rgba(14, 165, 233, 0.15);
-  color: #0369a1;
 }
 
 /* Mimi (bunny): Soft peach-pink cloud */
@@ -1717,19 +1683,11 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   border-radius: 14px 14px 14px 6px;
   box-shadow: 0 4px 12px rgba(244, 114, 182, 0.22);
 }
-.agy-companion-bubble[data-agy-pet="bunny"] .agy-bubble-badge {
-  background: rgba(249, 168, 212, 0.22);
-  color: #fbcfe8;
-}
 .agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="bunny"] {
   background: #fff7f8;
   color: #7c2d12;
   border-color: rgba(236, 72, 153, 0.35);
   box-shadow: 0 3px 10px rgba(244, 114, 182, 0.14);
-}
-.agy-companions-host[data-agy-theme="light"] .agy-companion-bubble[data-agy-pet="bunny"] .agy-bubble-badge {
-  background: rgba(244, 114, 182, 0.16);
-  color: #be185d;
 }
 
 /* One-shot personality entrance animations (zero idle CPU) */
@@ -1738,42 +1696,13 @@ html[data-agy-theme="light"][data-agy-code-block="on"] ::highlight(agy-inline-co
   20% { opacity: 1; }
   100% { left: 130%; opacity: 0; }
 }
-@keyframes agyBubbleBadgePop {
-  0% { transform: scale(0.55); opacity: 0; }
-  70% { transform: scale(1.16); opacity: 1; }
-  100% { transform: scale(1); opacity: 1; }
-}
-@keyframes agyBubbleBadgeBloop {
-  0% { transform: scale(0.5, 1.3); opacity: 0; }
-  65% { transform: scale(1.12, 0.92); opacity: 1; }
-  100% { transform: scale(1, 1); opacity: 1; }
-}
-@keyframes agyBubbleBadgeHop {
-  0% { transform: translateY(4px) scale(0.8); opacity: 0; }
-  50% { transform: translateY(-2px) scale(1.08); opacity: 1; }
-  100% { transform: translateY(0) scale(1); opacity: 1; }
-}
 
 .agy-companion-bubble.agy-bubble-enter[data-agy-pet="cat"] .agy-bubble-shimmer-bar {
   animation: agyBubbleShimmer 520ms ease-out 60ms 1 forwards;
 }
-.agy-companion-bubble.agy-bubble-enter[data-agy-pet="cat"] .agy-bubble-badge,
-.agy-companion-bubble.agy-bubble-enter[data-agy-pet="owl"] .agy-bubble-badge {
-  animation: agyBubbleBadgePop 220ms ease-out 1 forwards;
-}
-.agy-companion-bubble.agy-bubble-enter[data-agy-pet="shiba"] .agy-bubble-badge {
-  animation: agyBubbleBadgePop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) 1 forwards;
-}
-.agy-companion-bubble.agy-bubble-enter[data-agy-pet="frog"] .agy-bubble-badge {
-  animation: agyBubbleBadgeBloop 280ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
-}
-.agy-companion-bubble.agy-bubble-enter[data-agy-pet="bunny"] .agy-bubble-badge {
-  animation: agyBubbleBadgeHop 320ms ease-out 1 forwards;
-}
 
 @media (prefers-reduced-motion: reduce) {
-  .agy-companion-bubble.agy-bubble-enter .agy-bubble-shimmer-bar,
-  .agy-companion-bubble.agy-bubble-enter .agy-bubble-badge {
+  .agy-companion-bubble.agy-bubble-enter .agy-bubble-shimmer-bar {
     animation: none;
   }
 }
