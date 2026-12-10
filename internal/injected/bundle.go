@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const Version = "0.1.0-go"
+const Version = "0.1.1-go"
 
 //go:embed composer-ui.css
 var cssText string

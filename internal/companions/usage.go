@@ -8,6 +8,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"agy-composer/internal/config"
+)
+
+const (
+	VNDPerUSD                = 25500.0
+	defaultUsageSaveDebounce = 5 * time.Second
 )
 
 type UsageBucket struct {
@@ -67,10 +74,13 @@ func EstimateCostUSD(model string, inputTokens, outputTokens int64) float64 {
 }
 
 type usageTracker struct {
-	mu    sync.Mutex
-	path  string
-	nowFn func() time.Time
-	data  persistedUsage
+	mu           sync.Mutex
+	path         string
+	nowFn        func() time.Time
+	saveDebounce time.Duration
+	saveTimer    *time.Timer
+	dirty        bool
+	data         persistedUsage
 }
 
 func newUsageTracker(path string, nowFn func() time.Time) *usageTracker {
@@ -78,8 +88,9 @@ func newUsageTracker(path string, nowFn func() time.Time) *usageTracker {
 		nowFn = time.Now
 	}
 	u := &usageTracker{
-		path:  path,
-		nowFn: nowFn,
+		path:         path,
+		nowFn:        nowFn,
+		saveDebounce: defaultUsageSaveDebounce,
 		data: persistedUsage{
 			TodayDate: nowFn().Format("2006-01-02"),
 			ByKey:     map[string]persistedKeyStats{},
@@ -92,8 +103,43 @@ func newUsageTracker(path string, nowFn func() time.Time) *usageTracker {
 func (u *usageTracker) setPath(path string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if u.saveTimer != nil {
+		u.saveTimer.Stop()
+		u.saveTimer = nil
+	}
+	u.dirty = false
 	u.path = path
 	u.loadLocked()
+}
+
+func (u *usageTracker) Flush() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.saveTimer != nil {
+		u.saveTimer.Stop()
+		u.saveTimer = nil
+	}
+	if !u.dirty || u.path == "" {
+		u.dirty = false
+		return
+	}
+	u.saveLocked()
+	u.dirty = false
+}
+
+func (u *usageTracker) isBudgetExceeded(cfg config.CompanionConfig) bool {
+	u.mu.Lock()
+	u.rolloverLocked(u.nowFn())
+	reqs := u.data.Today.Requests
+	costUSD := u.data.Today.EstCostUSD
+	u.mu.Unlock()
+	if cfg.DailyMaxRequests > 0 && reqs >= cfg.DailyMaxRequests {
+		return true
+	}
+	if cfg.DailyMaxVND > 0 && costUSD*VNDPerUSD >= cfg.DailyMaxVND {
+		return true
+	}
+	return false
 }
 
 func (u *usageTracker) loadLocked() {
@@ -176,13 +222,28 @@ func (u *usageTracker) record(kind, model, rawKey string, inTok, outTok int64, i
 		}
 		u.data.ByKey[masked] = ks
 	}
-	u.saveLocked()
+	u.dirty = true
+	if u.path != "" {
+		if u.saveDebounce <= 0 {
+			u.saveLocked()
+			u.dirty = false
+		} else if u.saveTimer == nil {
+			u.saveTimer = time.AfterFunc(u.saveDebounce, func() {
+				u.Flush()
+			})
+		}
+	}
 	u.mu.Unlock()
 }
 
 func (u *usageTracker) reset() {
 	now := u.nowFn()
 	u.mu.Lock()
+	if u.saveTimer != nil {
+		u.saveTimer.Stop()
+		u.saveTimer = nil
+	}
+	u.dirty = false
 	u.data = persistedUsage{
 		TodayDate: now.Format("2006-01-02"),
 		ByKey:     map[string]persistedKeyStats{},

@@ -272,4 +272,106 @@ func TestGenerateCooldownAndBypass(t *testing.T) {
 	if len(bypassed.Lines) == 0 {
 		t.Fatalf("expected bypassCooldown=true to generate lines")
 	}
+
+	// req.Force=true also bypasses the 45s periodic cooldown within 5s.
+	forced := eng.Generate(context.Background(), cfg, ChatRequest{Event: "periodic", Force: true}, false)
+	if len(forced.Lines) == 0 {
+		t.Fatalf("expected req.Force=true to bypass periodic cooldown")
+	}
+}
+
+func TestOfflineProviderWithBaseURLAndBudgetCapAndDevContext(t *testing.T) {
+	calls := 0
+	var gotUserPrompt string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, m := range body.Messages {
+			if m.Role == "user" {
+				gotUserPrompt = m.Content
+			}
+		}
+		resp := map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `[{"pet":"owl","text":"Checking grep results!"}]`}},
+			},
+			"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 50},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	eng := NewEngine(srv.Client())
+	cfg := config.DefaultConfig().Companions
+
+	// 1. Provider="" or "offline" with non-empty BaseURL must stay offline and never hit HTTP.
+	cfg.LLM = config.CompanionLLMConfig{
+		Provider: "",
+		BaseURL:  srv.URL + "/v1",
+		Model:    "qwen2.5:1.5b",
+	}
+	offRes := eng.Generate(context.Background(), cfg, ChatRequest{Event: "periodic"}, true)
+	if offRes.Source != "offline" || calls != 0 {
+		t.Fatalf("expected provider='' with non-empty BaseURL to stay offline, got source=%q calls=%d", offRes.Source, calls)
+	}
+	cfg.LLM.Provider = "offline"
+	offRes2 := eng.Generate(context.Background(), cfg, ChatRequest{Event: "periodic"}, true)
+	if offRes2.Source != "offline" || calls != 0 {
+		t.Fatalf("expected provider='offline' with non-empty BaseURL to stay offline, got source=%q calls=%d", offRes2.Source, calls)
+	}
+
+	// 2. OpenAI provider includes activeTool, sessionDuration, and history in user prompt.
+	cfg.LLM.Provider = "openai"
+	res := eng.Generate(context.Background(), cfg, ChatRequest{
+		Event:              "tool_running",
+		ActiveTool:         "grep_search",
+		SessionDurationSec: 1500,
+		History:            []string{"Old line one", "Old line two"},
+	}, true)
+	if res.Source != "openai" || calls != 1 {
+		t.Fatalf("expected 1 openai call, got source=%q calls=%d", res.Source, calls)
+	}
+	if !strings.Contains(gotUserPrompt, "activeTool=grep_search") ||
+		!strings.Contains(gotUserPrompt, "sessionDuration=25m") ||
+		!strings.Contains(gotUserPrompt, "Old line one") ||
+		!strings.Contains(gotUserPrompt, "Old line two") {
+		t.Fatalf("expected prompt enrichment with activeTool/sessionDuration/history, got: %s", gotUserPrompt)
+	}
+
+	// 3. Budget cap skips HTTP call and falls back to offline, while TestLLM still works.
+	cfg.DailyMaxRequests = 1
+	budgetRes := eng.Generate(context.Background(), cfg, ChatRequest{Event: "error_recovered"}, true)
+	if budgetRes.Source != "offline" || calls != 1 || len(budgetRes.Lines) == 0 {
+		t.Fatalf("expected budget cap to skip HTTP (calls=%d) and return offline fallback, got %+v", calls, budgetRes)
+	}
+	testRes := eng.TestLLM(context.Background(), cfg)
+	if testRes.Err != "" || testRes.Source != "openai" || calls != 2 {
+		t.Fatalf("expected TestLLM to bypass budget cap, got %+v calls=%d", testRes, calls)
+	}
+
+	// VND cap check.
+	cfg.DailyMaxRequests = 0
+	cfg.DailyMaxVND = 0.01 // 2 requests already used > 0.01 VND
+	vndRes := eng.Generate(context.Background(), cfg, ChatRequest{Event: "health_break"}, true)
+	if vndRes.Source != "offline" || calls != 2 {
+		t.Fatalf("expected DailyMaxVND cap to fall back to offline, got %+v calls=%d", vndRes, calls)
+	}
+
+	// 4. Offline bank has distinct lines for error_recovered and health_break in vi & en.
+	cfg.LLM.Provider = ""
+	for _, lang := range []string{"vi", "en"} {
+		cfg.Language = lang
+		for _, ev := range []string{"error_recovered", "health_break"} {
+			r := eng.Generate(context.Background(), cfg, ChatRequest{Event: ev}, true)
+			if r.Source != "offline" || len(r.Lines) < 2 {
+				t.Fatalf("expected offline lines for %s/%s, got %+v", lang, ev, r)
+			}
+		}
+	}
 }

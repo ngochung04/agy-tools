@@ -69,6 +69,7 @@ type State struct {
 	HasData             bool
 	CompactionCount     int
 	LastStepKind        string
+	ActiveTool          string
 	ErrorCount          int
 	BoostCount          int
 	PrevStepTsMs        *int64
@@ -95,6 +96,7 @@ type Telemetry struct {
 	Level               string   `json:"level"`
 	CompactionCount     int      `json:"compactionCount"`
 	LastStepKind        string   `json:"lastStepKind,omitempty"`
+	ActiveTool          string   `json:"activeTool,omitempty"`
 	ErrorCount          int      `json:"errorCount,omitempty"`
 	BoostCount          int      `json:"boostCount,omitempty"`
 	HasData             bool     `json:"hasData"`
@@ -119,7 +121,12 @@ type stepMeta struct {
 	CacheCreationTokens *int   `json:"cache_creation_tokens"`
 	OutputTokens        *int   `json:"output_tokens"`
 	Content             string `json:"content"`
-	IsBoost             bool   `json:"-"`
+	ToolName            string `json:"tool_name"`
+	Name                string `json:"name"`
+	ToolCalls           []struct {
+		Name string `json:"name"`
+	} `json:"tool_calls"`
+	IsBoost bool `json:"-"`
 }
 
 func NewEmptyState(convID string) State {
@@ -189,6 +196,28 @@ func extractFastIntField(b []byte, key string) (int, bool) {
 	return n, true
 }
 
+func extractFirstToolCallName(b []byte) string {
+	idx := bytes.Index(b, []byte(`"tool_calls":`))
+	if idx < 0 {
+		return ""
+	}
+	rest := bytes.TrimLeft(b[idx+len(`"tool_calls":`):], " \t")
+	if len(rest) == 0 || rest[0] != '[' {
+		return ""
+	}
+	rest = bytes.TrimLeft(rest[1:], " \t")
+	if len(rest) == 0 || rest[0] != '{' {
+		return ""
+	}
+	if end := bytes.IndexByte(rest, '}'); end >= 0 {
+		rest = rest[:end+1]
+	}
+	if name, ok := extractFastStringField(rest, "name"); ok {
+		return name
+	}
+	return ""
+}
+
 func parseStepMetaFromPrefix(line []byte) (stepMeta, bool) {
 	var m stepMeta
 	typ, ok := extractFastStringField(line, "type")
@@ -204,6 +233,17 @@ func parseStepMetaFromPrefix(line []byte) (stepMeta, bool) {
 	}
 	if v, ok := extractFastStringField(line, "model"); ok {
 		m.Model = v
+	}
+	if v, ok := extractFastStringField(line, "tool_name"); ok {
+		m.ToolName = v
+	}
+	if v, ok := extractFastStringField(line, "name"); ok {
+		m.Name = v
+	}
+	if tcName := extractFirstToolCallName(line); tcName != "" {
+		m.ToolCalls = []struct {
+			Name string `json:"name"`
+		}{{Name: tcName}}
 	}
 	if v, ok := extractFastIntField(line, "input_tokens"); ok {
 		m.InputTokens = &v
@@ -237,12 +277,28 @@ func applyStepMeta(state *State, obj *stepMeta, nowMs int64, liveStartMs *int64,
 	if isCheckpoint {
 		state.CompactionCount++
 		state.LastStepKind = "checkpoint"
+		state.ActiveTool = ""
 	} else if isPlanner {
 		state.LastStepKind = "planner"
+		if len(obj.ToolCalls) > 0 {
+			state.ActiveTool = strings.TrimSpace(obj.ToolCalls[0].Name)
+		} else {
+			state.ActiveTool = ""
+		}
 	} else if isAutoToolStep {
 		state.LastStepKind = "tool"
+		tn := strings.TrimSpace(obj.ToolName)
+		if tn == "" {
+			tn = strings.TrimSpace(obj.Name)
+		}
+		if tn != "" {
+			state.ActiveTool = tn
+		} else if state.ActiveTool == "" {
+			state.ActiveTool = "tool"
+		}
 	} else if stepType == "USER_INPUT" {
 		state.LastStepKind = "user"
+		state.ActiveTool = ""
 		if obj.IsBoost || strings.HasPrefix(strings.ToLower(strings.TrimSpace(obj.Content)), "/boost") {
 			state.BoostCount++
 		}
@@ -401,7 +457,7 @@ func isRelevantLine(b []byte, summaryOnly bool) bool {
 	if summaryOnly {
 		return false
 	}
-	return bytes.Contains(b, []byte(`"GENERIC"`)) || bytes.Contains(b, []byte(`"TOOL`))
+	return bytes.Contains(b, []byte(`"GENERIC"`)) || bytes.Contains(b, []byte(`"TOOL`)) || bytes.Contains(b, []byte(`"USER_INPUT"`))
 }
 
 func processLineBytes(b []byte, isComplete bool, state *State, nowMs int64, liveStartMs *int64, isLiveUpdate bool, consumedLiveStart *bool, summaryOnly bool) {
@@ -522,6 +578,7 @@ func ComputeTelemetryWithApp(state State, uiModelLabel string, cfg config.Config
 		Level:               models.ThresholdLevel(percent, cfg.Thresholds.Warn, cfg.Thresholds.Critical),
 		CompactionCount:     state.CompactionCount,
 		LastStepKind:        state.LastStepKind,
+		ActiveTool:          state.ActiveTool,
 		ErrorCount:          state.ErrorCount,
 		BoostCount:          state.BoostCount,
 		HasData:             hasData,

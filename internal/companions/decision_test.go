@@ -118,3 +118,42 @@ func TestDecideHTTPErrorReturnsError(t *testing.T) {
 		t.Fatalf("expected HTTP 401 error in TestDecision, got %+v", plan)
 	}
 }
+
+func TestDecideBudgetCapSkipsHTTPAndTestDecisionBypasses(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		resp := map[string]any{
+			"answers": map[string]any{
+				"build_tower": map[string]any{"type": "noul", "noul": 0.2, "confidence": 0.9},
+				"should_chat": map[string]any{"type": "noul", "noul": 0.1, "confidence": 0.9},
+				"cat_action":  map[string]any{"type": "choice", "choice": "stand", "confidence": 0.9},
+			},
+			"usageMetadata": map[string]any{"promptTokenCount": 100, "totalTokenCount": 100},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	eng := NewEngine(srv.Client())
+	cfg := config.DefaultConfig().Companions
+	cfg.DecisionEnabled = true
+	cfg.DailyMaxRequests = 1
+	cfg.LLM = config.CompanionLLMConfig{Provider: "gemini", BaseURL: srv.URL + "/v1beta", APIKey: "AIza-budget"}
+
+	first := eng.Decide(context.Background(), cfg, DecisionRequest{TimeOfDay: "day"}, true)
+	if first.Err != "" || calls != 1 {
+		t.Fatalf("expected first Decide to succeed, got %+v calls=%d", first, calls)
+	}
+
+	second := eng.Decide(context.Background(), cfg, DecisionRequest{TimeOfDay: "day"}, true)
+	if second.Source != "budget_exceeded" || second.Err == "" || calls != 1 {
+		t.Fatalf("expected second Decide to hit budget cap without HTTP call, got %+v calls=%d", second, calls)
+	}
+
+	// TestDecision bypasses daily budget cap.
+	manual := eng.TestDecision(context.Background(), cfg)
+	if manual.Err != "" || calls != 2 {
+		t.Fatalf("expected TestDecision to bypass budget cap, got %+v calls=%d", manual, calls)
+	}
+}

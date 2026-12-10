@@ -131,3 +131,80 @@ func TestCompanionConfigLoadSaveAndSetKey(t *testing.T) {
 		t.Fatalf("expected config.json mode 0600, got %o", mode)
 	}
 }
+
+func TestCompanionExtendedFieldsLoadSaveAndSetKey(t *testing.T) {
+	dir := t.TempDir()
+	def := Load(dir)
+	if def.Companions.WeatherMode != "auto" || def.Companions.Scale != "normal" || def.Companions.HealthIntervalMin != 45 || def.Companions.SoundEnabled || def.Companions.CursorWatch || def.Companions.HealthBuddyEnabled {
+		t.Fatalf("unexpected extended companion defaults: %+v", def.Companions)
+	}
+	for _, pet := range []string{"cat", "shiba", "frog", "owl", "bunny"} {
+		if !def.Companions.Roster[pet] {
+			t.Fatalf("expected default roster[%s]=true, got %+v", pet, def.Companions.Roster)
+		}
+	}
+
+	// Legacy config missing new fields should keep defaults and fill omitted roster keys.
+	if err := os.WriteFile(Path(dir), []byte(`{"companions":{"dayNightMode":"dawn","roster":{"frog":false,"dragon":false}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := Load(dir)
+	if upgraded.Companions.DayNightMode != "dawn" || upgraded.Companions.WeatherMode != "auto" || upgraded.Companions.Scale != "normal" || upgraded.Companions.HealthIntervalMin != 45 {
+		t.Fatalf("unexpected upgraded companion fields: %+v", upgraded.Companions)
+	}
+	if upgraded.Companions.Roster["frog"] || !upgraded.Companions.Roster["cat"] {
+		t.Fatalf("unexpected upgraded roster: %+v", upgraded.Companions.Roster)
+	}
+	if _, hasUnknown := upgraded.Companions.Roster["dragon"]; hasUnknown {
+		t.Fatalf("expected unknown pet key dragon to be ignored: %+v", upgraded.Companions.Roster)
+	}
+
+	for _, kv := range [][2]string{
+		{"companions.dayNightMode", "dusk"},
+		{"companions.dailyMaxRequests", "250"},
+		{"companions.dailyMaxVnd", "15000"},
+		{"companions.soundEnabled", "true"},
+		{"companions.weatherMode", "snow"},
+		{"companions.scale", "compact"},
+		{"companions.cursorWatch", "true"},
+		{"companions.roster.owl", "false"},
+		{"companions.healthBuddyEnabled", "true"},
+		{"companions.healthIntervalMin", "30"},
+	} {
+		if err := SetKey(&upgraded, kv[0], kv[1]); err != nil {
+			t.Fatalf("SetKey(%q, %q) unexpected error: %v", kv[0], kv[1], err)
+		}
+	}
+
+	for _, kv := range [][2]string{
+		{"companions.weatherMode", "tornado"},
+		{"companions.scale", "huge"},
+		{"companions.dailyMaxRequests", "-1"},
+		{"companions.dailyMaxVnd", "-5"},
+		{"companions.healthIntervalMin", "2"},
+		{"companions.roster.dragon", "false"},
+	} {
+		if err := SetKey(&upgraded, kv[0], kv[1]); err == nil {
+			t.Fatalf("SetKey(%q, %q) expected error, got nil", kv[0], kv[1])
+		}
+	}
+
+	if _, err := Save(upgraded, dir); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := Load(dir)
+	if reloaded.Companions.DayNightMode != "dusk" ||
+		reloaded.Companions.DailyMaxRequests != 250 ||
+		reloaded.Companions.DailyMaxVND != 15000 ||
+		!reloaded.Companions.SoundEnabled ||
+		reloaded.Companions.WeatherMode != "snow" ||
+		reloaded.Companions.Scale != "compact" ||
+		!reloaded.Companions.CursorWatch ||
+		reloaded.Companions.Roster["owl"] ||
+		reloaded.Companions.Roster["frog"] ||
+		!reloaded.Companions.Roster["cat"] ||
+		!reloaded.Companions.HealthBuddyEnabled ||
+		reloaded.Companions.HealthIntervalMin != 30 {
+		t.Fatalf("reloaded extended companion config mismatch: %+v", reloaded.Companions)
+	}
+}

@@ -29,15 +29,19 @@ const (
 )
 
 type ChatRequest struct {
-	Event          string   `json:"event"`
-	Actor          string   `json:"actor,omitempty"`
-	Detail         string   `json:"detail,omitempty"`
-	StackHeight    int      `json:"stackHeight"`
-	TimeOfDay      string   `json:"timeOfDay"`
-	IsGenerating   bool     `json:"isGenerating"`
-	ActiveEffects  []string `json:"activeEffects,omitempty"`
-	ContextPct     float64  `json:"contextPct"`
-	SpeedTokPerSec float64  `json:"speedTokPerSec"`
+	Event              string   `json:"event"`
+	Force              bool     `json:"force,omitempty"`
+	Actor              string   `json:"actor,omitempty"`
+	Detail             string   `json:"detail,omitempty"`
+	StackHeight        int      `json:"stackHeight"`
+	TimeOfDay          string   `json:"timeOfDay"`
+	IsGenerating       bool     `json:"isGenerating"`
+	ActiveEffects      []string `json:"activeEffects,omitempty"`
+	ContextPct         float64  `json:"contextPct"`
+	SpeedTokPerSec     float64  `json:"speedTokPerSec"`
+	History            []string `json:"history,omitempty"`
+	ActiveTool         string   `json:"activeTool,omitempty"`
+	SessionDurationSec int      `json:"sessionDurationSec,omitempty"`
 }
 
 type ChatLine struct {
@@ -69,7 +73,12 @@ type Engine struct {
 
 func NewEngine(client *http.Client) *Engine {
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		tr := &http.Transport{
+			MaxIdleConns:        2,
+			MaxIdleConnsPerHost: 2,
+			IdleConnTimeout:     30 * time.Second,
+		}
+		client = &http.Client{Timeout: defaultHTTPTimeout, Transport: tr}
 	}
 	return &Engine{
 		client:   client,
@@ -101,6 +110,19 @@ func (e *Engine) ResetUsage() {
 	if e.usage != nil {
 		e.usage.reset()
 	}
+}
+
+func (e *Engine) FlushUsage() {
+	if e.usage != nil {
+		e.usage.Flush()
+	}
+}
+
+func (e *Engine) IsBudgetExceeded(cfg config.CompanionConfig) bool {
+	if e.usage == nil {
+		return false
+	}
+	return e.usage.isBudgetExceeded(cfg)
 }
 
 func isValidPet(pet string) bool {
@@ -146,9 +168,6 @@ func resolvedProvider(cfg config.CompanionLLMConfig) string {
 	if p == "openai" || p == "gemini" {
 		return p
 	}
-	if strings.TrimSpace(cfg.BaseURL) != "" {
-		return "openai"
-	}
 	return ""
 }
 
@@ -181,12 +200,14 @@ func (e *Engine) Generate(ctx context.Context, cfg config.CompanionConfig, req C
 		interval = minEventCooldown
 	}
 
+	bypass := bypassCooldown || req.Force
+
 	e.mu.Lock()
 	if e.inFlight {
 		e.mu.Unlock()
 		return ChatResult{Source: "skipped"}
 	}
-	if !bypassCooldown {
+	if !bypass {
 		if event == "periodic" {
 			if !e.lastChatAt.IsZero() && now.Sub(e.lastChatAt) < interval {
 				e.mu.Unlock()
@@ -212,6 +233,13 @@ func (e *Engine) Generate(ctx context.Context, cfg config.CompanionConfig, req C
 		}
 		e.mu.Unlock()
 	}()
+
+	if e.usage != nil && e.usage.isBudgetExceeded(cfg) {
+		return ChatResult{
+			Lines:  e.fallback.pick(lang, event, req.Actor),
+			Source: "offline",
+		}
+	}
 
 	if IsLLMConfigured(cfg.LLM) {
 		lines, source, err := e.callLLM(ctx, cfg, req, lang)
@@ -277,10 +305,67 @@ func buildPrompts(req ChatRequest, lang string) (string, string) {
 		detail = "none"
 	}
 	user := fmt.Sprintf(
-		"Scene state: event=%s, actor=%s, detail=%s, timeOfDay=%s, stackHeight=%d, isGenerating=%v, activeEffects=[%s], contextPct=%.0f%%, speed=%.0f tok/s. Write a fun, in-character 2-3 line reaction.",
+		"Scene state: event=%s, actor=%s, detail=%s, timeOfDay=%s, stackHeight=%d, isGenerating=%v, activeEffects=[%s], contextPct=%.0f%%, speed=%.0f tok/s",
 		req.Event, actor, detail, req.TimeOfDay, req.StackHeight, req.IsGenerating, effects, req.ContextPct, req.SpeedTokPerSec,
 	)
+	if tool := sanitizePromptSnippet(req.ActiveTool, 64); tool != "" {
+		user += fmt.Sprintf(", activeTool=%s", tool)
+	}
+	if req.SessionDurationSec > 0 {
+		user += fmt.Sprintf(", sessionDuration=%s", formatSessionDuration(req.SessionDurationSec))
+	}
+	user += "."
+	if len(req.History) > 0 {
+		limit := len(req.History)
+		if limit > 5 {
+			limit = 5
+		}
+		recent := make([]string, 0, limit)
+		for _, h := range req.History[len(req.History)-limit:] {
+			if clean := sanitizePromptSnippet(h, 100); clean != "" {
+				recent = append(recent, clean)
+			}
+		}
+		if len(recent) > 0 {
+			user += " Recent lines (do NOT repeat or closely paraphrase them): [" + strings.Join(recent, " | ") + "]."
+		}
+	}
+	user += " Write a fun, in-character 2-3 line reaction."
 	return system, user
+}
+
+func formatSessionDuration(sec int) string {
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	mins := sec / 60
+	if mins < 60 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	hours := mins / 60
+	rem := mins % 60
+	if rem == 0 {
+		return fmt.Sprintf("%dh", hours)
+	}
+	return fmt.Sprintf("%dh%dm", hours, rem)
+}
+
+func sanitizePromptSnippet(s string, max int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := false
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = false
+	}
+	return truncateRunes(strings.TrimSpace(b.String()), max)
 }
 
 func (e *Engine) callLLM(ctx context.Context, cfg config.CompanionConfig, req ChatRequest, lang string) ([]ChatLine, string, error) {

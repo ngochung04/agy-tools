@@ -22,10 +22,20 @@ type SwarmSummary struct {
 	Running int `json:"running"`
 }
 
+type SideQuestionSummary struct {
+	ID               string `json:"id"`
+	Summary          string `json:"summary,omitempty"`
+	Running          bool   `json:"running"`
+	StepCount        int    `json:"stepCount,omitempty"`
+	LastModifiedTime string `json:"lastModifiedTime,omitempty"`
+}
+
 type SidebarActivity struct {
-	SideHasParentIDs     []string                `json:"sideHasParentIds"`
-	SideRunningParentIDs []string                `json:"sideRunningParentIds"`
-	SwarmByParent        map[string]SwarmSummary `json:"swarmByParent"`
+	SideHasParentIDs      []string                         `json:"sideHasParentIds"`
+	SideRunningParentIDs  []string                         `json:"sideRunningParentIds"`
+	SideQuestionsByParent map[string][]SideQuestionSummary `json:"sideQuestionsByParent,omitempty"`
+	SwarmByParent         map[string]SwarmSummary          `json:"swarmByParent"`
+	TeamworkByParent      map[string]SwarmSummary          `json:"teamworkByParent,omitempty"`
 }
 
 type QuotaBucket struct {
@@ -56,11 +66,14 @@ type lsQuotaSummaryResp struct {
 
 type lsTrajectoriesResp struct {
 	TrajectorySummaries map[string]struct {
-		Status         string `json:"status"`
-		NotFullyIdle   bool   `json:"notFullyIdle"`
-		Killed         bool   `json:"killed"`
-		TrajectoryType string `json:"trajectoryType"`
-		Annotations    struct {
+		Summary          string `json:"summary"`
+		StepCount        int    `json:"stepCount"`
+		LastModifiedTime string `json:"lastModifiedTime"`
+		Status           string `json:"status"`
+		NotFullyIdle     bool   `json:"notFullyIdle"`
+		Killed           bool   `json:"killed"`
+		TrajectoryType   string `json:"trajectoryType"`
+		Annotations      struct {
 			SideQuestionCascadeIDs []string `json:"sideQuestionCascadeIds"`
 		} `json:"annotations"`
 		TrajectoryMetadata struct {
@@ -184,11 +197,15 @@ func postLSRPC(lsAddr, csrfToken, path string, timeout time.Duration) ([]byte, e
 	return io.ReadAll(io.LimitReader(br, 8*1024*1024))
 }
 
+func isTeamworkWorkerSpec(typeName, _ string) bool {
+	tn := strings.ToLower(strings.TrimSpace(typeName))
+	return strings.HasPrefix(tn, "teamwork")
+}
+
 func isSwarmWorkerSpec(typeName, role string) bool {
 	tn := strings.ToLower(strings.TrimSpace(typeName))
 	rl := strings.ToLower(strings.TrimSpace(role))
 	return tn == "worker" ||
-		strings.HasPrefix(tn, "teamwork_preview_") ||
 		strings.HasPrefix(rl, "swarm worker")
 }
 
@@ -224,24 +241,47 @@ func parseSidebarActivity(raw []byte, summariesDBPath string) SidebarActivity {
 	}
 
 	sideRunSet := map[string]struct{}{}
+	sideByParent := map[string][]SideQuestionSummary{}
 	swarmMap := map[string]SwarmSummary{}
+	teamworkMap := map[string]SwarmSummary{}
 	for id, sum := range resp.TrajectorySummaries {
 		if sum.TrajectoryType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
 			pid := sideToParent[id]
+			if pid == "" {
+				pid = strings.TrimSpace(sum.TrajectoryMetadata.ParentConversationID)
+			}
+			if pid == "" {
+				pid = strings.TrimSpace(sum.TrajectoryMetadata.RootConversationID)
+			}
 			if pid == "" && summariesDBPath != "" {
 				pid = transcript.FindParentConversation(id, summariesDBPath)
 			}
-			if pid != "" {
+			if pid != "" && pid != id {
 				sideHasSet[pid] = struct{}{}
-				if !sum.Killed && (sum.Status == "CASCADE_RUN_STATUS_RUNNING" || sum.Status == "CASCADE_RUN_STATUS_BUSY") {
+				running := !sum.Killed && (sum.Status == "CASCADE_RUN_STATUS_RUNNING" || sum.Status == "CASCADE_RUN_STATUS_BUSY")
+				if running {
 					sideRunSet[pid] = struct{}{}
+				}
+				if !sum.Killed {
+					sideByParent[pid] = append(sideByParent[pid], SideQuestionSummary{
+						ID:               id,
+						Summary:          strings.TrimSpace(sum.Summary),
+						Running:          running,
+						StepCount:        sum.StepCount,
+						LastModifiedTime: strings.TrimSpace(sum.LastModifiedTime),
+					})
 				}
 			}
 			continue
 		}
 
 		spec := sum.TrajectoryMetadata.SubagentSpec
-		if spec == nil || !isSwarmWorkerSpec(spec.TypeName, spec.Role) {
+		if spec == nil {
+			continue
+		}
+		isTeamwork := isTeamworkWorkerSpec(spec.TypeName, spec.Role)
+		isSwarm := !isTeamwork && isSwarmWorkerSpec(spec.TypeName, spec.Role)
+		if !isTeamwork && !isSwarm {
 			continue
 		}
 		pid := strings.TrimSpace(sum.TrajectoryMetadata.RootConversationID)
@@ -254,21 +294,44 @@ func parseSidebarActivity(raw []byte, summariesDBPath string) SidebarActivity {
 		if pid == "" || pid == id {
 			continue
 		}
-		st := swarmMap[pid]
+		targetMap := swarmMap
+		if isTeamwork {
+			targetMap = teamworkMap
+		}
+		st := targetMap[pid]
 		st.Total++
 		if !sum.Killed && (sum.Status == "CASCADE_RUN_STATUS_RUNNING" || sum.Status == "CASCADE_RUN_STATUS_BUSY" || sum.NotFullyIdle) {
 			st.Running++
 		}
-		swarmMap[pid] = st
+		targetMap[pid] = st
 	}
 
+	if len(sideByParent) == 0 {
+		sideByParent = nil
+	} else {
+		for pid := range sideByParent {
+			list := sideByParent[pid]
+			sort.Slice(list, func(i, j int) bool {
+				if list[i].LastModifiedTime != list[j].LastModifiedTime {
+					return list[i].LastModifiedTime > list[j].LastModifiedTime
+				}
+				return list[i].ID < list[j].ID
+			})
+			sideByParent[pid] = list
+		}
+	}
 	if len(swarmMap) == 0 {
 		swarmMap = nil
 	}
+	if len(teamworkMap) == 0 {
+		teamworkMap = nil
+	}
 	return SidebarActivity{
-		SideHasParentIDs:     sortedKeys(sideHasSet),
-		SideRunningParentIDs: sortedKeys(sideRunSet),
-		SwarmByParent:        swarmMap,
+		SideHasParentIDs:      sortedKeys(sideHasSet),
+		SideRunningParentIDs:  sortedKeys(sideRunSet),
+		SideQuestionsByParent: sideByParent,
+		SwarmByParent:         swarmMap,
+		TeamworkByParent:      teamworkMap,
 	}
 }
 

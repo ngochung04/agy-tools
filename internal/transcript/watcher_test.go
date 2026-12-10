@@ -143,3 +143,60 @@ INSERT INTO conversation_parents VALUES ('%s', '%s');
 		t.Fatalf("unexpected missing projects: %v", missing)
 	}
 }
+
+func TestActiveToolExtractionAndReset(t *testing.T) {
+	brainDir := t.TempDir()
+	hugePayload := strings.Repeat("z", 48*1024)
+
+	lines := []string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-10T04:00:00Z","model":"gemini-4-neon-high","input_tokens":1000,"output_tokens":20,"tool_calls":[{"name":"run_command"}]}`,
+	}
+	filePath := writeTranscript(t, brainDir, "conv-tool", lines)
+
+	w := NewWatcher(brainDir, filepath.Join(brainDir, "missing.db"), config.DefaultConfig(), nil)
+	defer w.Close()
+
+	snap := w.SetConversation("conv-tool", "", false)
+	if snap.ActiveTool != "run_command" {
+		t.Fatalf("expected ActiveTool run_command from PLANNER_RESPONSE, got %q", snap.ActiveTool)
+	}
+
+	// Append >32KB TOOL_CALL line with tool_name in prefix to verify prefix path.
+	f, err := os.OpenFile(filePath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(fmt.Sprintf(`{"step_index":2,"type":"TOOL_CALL","status":"RUNNING","tool_name":"read_file","content":"%s"}`+"\n", hugePayload))
+	_ = f.Close()
+
+	snap = w.Refresh()
+	if snap.ActiveTool != "read_file" {
+		t.Fatalf("expected ActiveTool read_file from >32KB TOOL_CALL prefix, got %q", snap.ActiveTool)
+	}
+
+	// CHECKPOINT clears ActiveTool.
+	f, _ = os.OpenFile(filePath, os.O_APPEND|os.O_WRONLY, 0o644)
+	_, _ = f.WriteString(`{"step_index":3,"type":"CHECKPOINT","status":"DONE","created_at":"2026-12-10T04:00:10Z"}` + "\n")
+	_ = f.Close()
+	snap = w.Refresh()
+	if snap.ActiveTool != "" {
+		t.Fatalf("expected ActiveTool cleared on CHECKPOINT, got %q", snap.ActiveTool)
+	}
+
+	// >32KB PLANNER_RESPONSE tool_calls[0].name in prefix, then USER_INPUT clears it.
+	f, _ = os.OpenFile(filePath, os.O_APPEND|os.O_WRONLY, 0o644)
+	_, _ = f.WriteString(fmt.Sprintf(`{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"grep_search"}],"thinking":"%s"}`+"\n", hugePayload))
+	_ = f.Close()
+	snap = w.Refresh()
+	if snap.ActiveTool != "grep_search" {
+		t.Fatalf("expected ActiveTool grep_search from >32KB PLANNER_RESPONSE prefix, got %q", snap.ActiveTool)
+	}
+
+	f, _ = os.OpenFile(filePath, os.O_APPEND|os.O_WRONLY, 0o644)
+	_, _ = f.WriteString(`{"step_index":5,"type":"USER_INPUT","content":"next step"}` + "\n")
+	_ = f.Close()
+	snap = w.Refresh()
+	if snap.ActiveTool != "" {
+		t.Fatalf("expected ActiveTool cleared on USER_INPUT, got %q", snap.ActiveTool)
+	}
+}

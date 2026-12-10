@@ -350,9 +350,19 @@ func TestParseSidebarActivitySideAndSwarm(t *testing.T) {
 		"trajectorySummaries": {
 			"p-side-idle": {
 				"status": "CASCADE_RUN_STATUS_IDLE",
-				"annotations": { "sideQuestionCascadeIds": ["sq-idle"] }
+				"annotations": { "sideQuestionCascadeIds": ["sq-idle", "sq-newer"] }
 			},
 			"sq-idle": {
+				"summary": "Explain store subscribe",
+				"stepCount": 4,
+				"lastModifiedTime": "2026-12-10T02:00:00Z",
+				"status": "CASCADE_RUN_STATUS_IDLE",
+				"trajectoryType": "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
+			},
+			"sq-newer": {
+				"summary": "Check notification API",
+				"stepCount": 6,
+				"lastModifiedTime": "2026-12-10T03:00:00Z",
 				"status": "CASCADE_RUN_STATUS_IDLE",
 				"trajectoryType": "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
 			},
@@ -405,6 +415,23 @@ func TestParseSidebarActivitySideAndSwarm(t *testing.T) {
 					"parentConversationId": "p-regular-sub",
 					"subagentSpec": { "typeName": "research", "role": "Codebase Researcher" }
 				}
+			},
+			"p-teamwork-run": {
+				"status": "CASCADE_RUN_STATUS_IDLE"
+			},
+			"tw-1": {
+				"status": "CASCADE_RUN_STATUS_RUNNING",
+				"trajectoryMetadata": {
+					"rootConversationId": "p-teamwork-run",
+					"subagentSpec": { "typeName": "teamwork_preview_reviewer", "role": "Code Reviewer 1" }
+				}
+			},
+			"tw-2": {
+				"status": "CASCADE_RUN_STATUS_IDLE",
+				"trajectoryMetadata": {
+					"rootConversationId": "p-teamwork-run",
+					"subagentSpec": { "typeName": "teamwork_worker", "role": "Implementation Worker" }
+				}
 			}
 		}
 	}`)
@@ -415,6 +442,26 @@ func TestParseSidebarActivitySideAndSwarm(t *testing.T) {
 	if len(act.SideRunningParentIDs) != 0 {
 		t.Fatalf("expected no running side chats, got %v", act.SideRunningParentIDs)
 	}
+	sqList := act.SideQuestionsByParent["p-side-idle"]
+	if len(sqList) != 2 {
+		t.Fatalf("expected 2 side question summaries for p-side-idle, got %+v", sqList)
+	}
+	if sqList[0].ID != "sq-newer" || sqList[0].Summary != "Check notification API" || sqList[0].StepCount != 6 || sqList[0].Running {
+		t.Fatalf("expected newest side question first, got %+v", sqList[0])
+	}
+	if sqList[1].ID != "sq-idle" || sqList[1].Summary != "Explain store subscribe" || sqList[1].StepCount != 4 {
+		t.Fatalf("expected older side question second, got %+v", sqList[1])
+	}
+	actCopy := act
+	actCopy.SideQuestionsByParent = map[string][]SideQuestionSummary{
+		"p-side-idle": {
+			{ID: "sq-newer", Summary: "Check notification API", StepCount: 7, LastModifiedTime: "2026-12-10T03:00:00Z"},
+			sqList[1],
+		},
+	}
+	if sidebarActivityEqual(act, actCopy) {
+		t.Fatalf("expected sidebarActivityEqual to detect stepCount change in SideQuestionsByParent")
+	}
 	if got := act.SwarmByParent["p-swarm-run"]; got != (SwarmSummary{Total: 3, Running: 2}) {
 		t.Fatalf("expected p-swarm-run {3 2}, got %+v", got)
 	}
@@ -423,6 +470,12 @@ func TestParseSidebarActivitySideAndSwarm(t *testing.T) {
 	}
 	if _, exists := act.SwarmByParent["p-regular-sub"]; exists {
 		t.Fatalf("regular research subagent should not appear in SwarmByParent: %+v", act.SwarmByParent)
+	}
+	if _, exists := act.SwarmByParent["p-teamwork-run"]; exists {
+		t.Fatalf("teamwork agents should be separated into TeamworkByParent, not SwarmByParent: %+v", act.SwarmByParent)
+	}
+	if got := act.TeamworkByParent["p-teamwork-run"]; got != (SwarmSummary{Total: 2, Running: 1}) {
+		t.Fatalf("expected p-teamwork-run {2 1}, got %+v", got)
 	}
 }
 
@@ -634,5 +687,45 @@ func TestCompanionBindingRoutesSaveChatAndTestWithoutLeakingAPIKey(t *testing.T)
 	afterRm := config.Load(cfgDir)
 	if afterRm.Companions.LLM.APIKey != "AIzaSyKeyOne1111\nAIzaSyKeyThr3333" {
 		t.Fatalf("unexpected keys after append+remove: %q", afterRm.Companions.LLM.APIKey)
+	}
+
+	// 9. Extended fields save & chat with force=true when chatEnabled=false.
+	c11 := evalCount()
+	saveExt := `companions:save:{"dayNightMode":"dusk","chatEnabled":false,"chatIntervalSec":120,"dailyMaxRequests":50,"dailyMaxVnd":10000,"soundEnabled":true,"weatherMode":"rain","scale":"compact","cursorWatch":true,"roster":{"frog":false},"healthBuddyEnabled":true,"healthIntervalMin":25}`
+	sess.emit("Runtime.bindingCalled", map[string]string{"name": "__agyNotify", "payload": saveExt})
+	if !waitEvalSince(c11, `"weatherMode":"rain"`) {
+		t.Fatalf("expected extended fields update payload with weatherMode:rain")
+	}
+	savedExt := config.Load(cfgDir)
+	if savedExt.Companions.DayNightMode != "dusk" ||
+		savedExt.Companions.DailyMaxRequests != 50 ||
+		savedExt.Companions.DailyMaxVND != 10000 ||
+		!savedExt.Companions.SoundEnabled ||
+		savedExt.Companions.WeatherMode != "rain" ||
+		savedExt.Companions.Scale != "compact" ||
+		!savedExt.Companions.CursorWatch ||
+		savedExt.Companions.Roster["frog"] ||
+		!savedExt.Companions.Roster["cat"] ||
+		!savedExt.Companions.HealthBuddyEnabled ||
+		savedExt.Companions.HealthIntervalMin != 25 {
+		t.Fatalf("saved extended companion fields mismatch: %+v", savedExt.Companions)
+	}
+
+	// Regular periodic chat is skipped when chatEnabled=false, whereas force=true succeeds even back-to-back.
+	c12 := evalCount()
+	sess.emit("Runtime.bindingCalled", map[string]string{
+		"name":    "__agyNotify",
+		"payload": `companions:chat:{"event":"periodic","force":true,"timeOfDay":"dusk"}`,
+	})
+	if !waitEvalSince(c12, "pushCompanionChat(") {
+		t.Fatalf("expected force=true chat to succeed even when chatEnabled=false")
+	}
+	c13 := evalCount()
+	sess.emit("Runtime.bindingCalled", map[string]string{
+		"name":    "__agyNotify",
+		"payload": `companions:chat:{"event":"periodic","force":true,"timeOfDay":"dusk"}`,
+	})
+	if !waitEvalSince(c13, "pushCompanionChat(") {
+		t.Fatalf("expected second immediate force=true chat to bypass cooldown")
 	}
 }

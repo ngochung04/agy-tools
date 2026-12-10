@@ -869,6 +869,16 @@
       const v = el.getAttribute('data-conversation-id');
       if (v && UUID_RE.test(v)) return UUID_RE.exec(v)[0];
     }
+    const store = getReduxStore();
+    if (store) {
+      try {
+        const rootNode = store.getState()?.multiConvoLayout?.rootNode;
+        const cid = rootNode && typeof rootNode.cascadeId === 'string' ? rootNode.cascadeId : '';
+        if (cid && UUID_RE.test(cid)) return UUID_RE.exec(cid)[0];
+      } catch {
+        // ignore store read errors
+      }
+    }
     return null;
   }
 
@@ -1158,7 +1168,43 @@
     });
     svg.appendChild(svgEl('path', { d: SIDE_CHAT_ICON_PATH }));
     iconWrap.appendChild(svg);
+
+    const countEl = doc.createElement('span');
+    countEl.className = 'agy-sidebar-side-count';
+    countEl.textContent = '';
+    iconWrap.appendChild(countEl);
     return iconWrap;
+  }
+
+  function syncSidebarSideEl(el, isRunning, unreadCount) {
+    if (!el) return;
+    const count = Number.isFinite(unreadCount) && unreadCount > 0 ? Math.floor(unreadCount) : 0;
+    const tip = isRunning
+      ? count > 0
+        ? `Side chat running · ${count} unread`
+        : 'Side chat running'
+      : count > 0
+        ? `${count} unread side ${count === 1 ? 'chat' : 'chats'}`
+        : 'Side chat';
+    if (el.getAttribute('title') !== tip) {
+      el.setAttribute('title', tip);
+    }
+    let countEl = el.querySelector('.agy-sidebar-side-count');
+    if (!countEl && count > 0) {
+      countEl = doc.createElement('span');
+      countEl.className = 'agy-sidebar-side-count';
+      el.appendChild(countEl);
+    }
+    if (countEl) {
+      if (count > 0) {
+        const txt = String(count);
+        if (countEl.textContent !== txt) countEl.textContent = txt;
+        countEl.style.display = 'inline';
+      } else {
+        if (countEl.textContent !== '') countEl.textContent = '';
+        countEl.style.display = 'none';
+      }
+    }
   }
 
   function buildSidebarSwarmIcon() {
@@ -1192,6 +1238,60 @@
     countEl.textContent = '';
     wrap.appendChild(countEl);
     return wrap;
+  }
+
+  function buildSidebarTeamworkIcon() {
+    const wrap = doc.createElement('span');
+    wrap.className = 'agy-sidebar-teamwork';
+    wrap.setAttribute('data-agy-own', '1');
+    wrap.setAttribute('aria-hidden', 'true');
+    wrap.setAttribute('title', 'Teamwork');
+    const svg = svgEl('svg', {
+      class: 'agy-sidebar-teamwork-svg',
+      width: '14',
+      height: '14',
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(svgEl('path', { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' }));
+    svg.appendChild(svgEl('circle', { cx: '9', cy: '7', r: '3.2' }));
+    svg.appendChild(svgEl('path', { d: 'M22 21v-2a4 4 0 0 0-3-3.87' }));
+    svg.appendChild(svgEl('path', { d: 'M16 3.13a3.2 3.2 0 0 1 0 6.2' }));
+    wrap.appendChild(svg);
+
+    const countEl = doc.createElement('span');
+    countEl.className = 'agy-sidebar-teamwork-count';
+    countEl.textContent = '';
+    wrap.appendChild(countEl);
+    return wrap;
+  }
+
+  function syncSidebarTeamworkEl(el, running, total) {
+    if (!el) return;
+    const tip = running > 0
+      ? `Teamwork running (${running} ${running === 1 ? 'agent' : 'agents'})`
+      : total > 0
+        ? `Teamwork (${total} ${total === 1 ? 'agent' : 'agents'})`
+        : 'Teamwork';
+    if (el.getAttribute('title') !== tip) {
+      el.setAttribute('title', tip);
+    }
+    const countEl = el.querySelector('.agy-sidebar-teamwork-count');
+    if (countEl) {
+      if (running > 0) {
+        const txt = String(running);
+        if (countEl.textContent !== txt) countEl.textContent = txt;
+        countEl.style.display = 'inline';
+      } else {
+        if (countEl.textContent !== '') countEl.textContent = '';
+        countEl.style.display = 'none';
+      }
+    }
   }
 
   function syncSidebarSwarmEl(el, running, total) {
@@ -1367,11 +1467,17 @@
     }
   }
 
+  function isTeamworkWorkerSpec(spec) {
+    if (!spec || typeof spec !== 'object') return false;
+    const tn = String(spec.typeName || '').toLowerCase().trim();
+    return tn.startsWith('teamwork');
+  }
+
   function isSwarmWorkerSpec(spec) {
     if (!spec || typeof spec !== 'object') return false;
     const tn = String(spec.typeName || '').toLowerCase().trim();
     const rl = String(spec.role || '').toLowerCase().trim();
-    return tn === 'worker' || tn.startsWith('teamwork_preview_') || rl.startsWith('swarm worker');
+    return tn === 'worker' || rl.startsWith('swarm worker');
   }
 
   function isRunningSummaryStatus(status) {
@@ -1394,6 +1500,7 @@
     const sideRunningSet = new Set();
     const sideToParent = new Map();
     const swarmByParent = {};
+    const teamworkByParent = {};
     const entries = [];
     const seen = new Set();
 
@@ -1428,23 +1535,27 @@
       }
 
       const spec = s.trajectoryMetadata?.subagentSpec;
-      if (!isSwarmWorkerSpec(spec)) continue;
+      const isTeamwork = isTeamworkWorkerSpec(spec);
+      const isSwarm = !isTeamwork && isSwarmWorkerSpec(spec);
+      if (!isTeamwork && !isSwarm) continue;
       const pid = String(
         s.trajectoryMetadata?.rootConversationId || s.trajectoryMetadata?.parentConversationId || '',
       ).trim();
       if (!pid || pid === id) continue;
-      const st = swarmByParent[pid] || { total: 0, running: 0 };
+      const targetMap = isTeamwork ? teamworkByParent : swarmByParent;
+      const st = targetMap[pid] || { total: 0, running: 0 };
       st.total++;
       if (!s.killed && (isRunningSummaryStatus(s.status) || Boolean(s.notFullyIdle))) {
         st.running++;
       }
-      swarmByParent[pid] = st;
+      targetMap[pid] = st;
     }
 
     return {
       sideHasIds: [...sideHasSet],
       sideRunningIds: [...sideRunningSet],
       swarmByParent,
+      teamworkByParent,
     };
   }
 
@@ -1481,19 +1592,853 @@
     return Object.keys(out).length > 0 ? out : null;
   }
 
-  function renderSidebar(theme, enabled, glowEnabled = true, sideRunningIds = null, sideHasIds = null, swarmByParent = null) {
+  /* ==========================================================================
+     Side Chat Unread Tracker, Native Overview Highlights & Floating Card
+     ========================================================================== */
+
+  const SIDECHAT_UNREAD_STORAGE_KEY = 'agy_unread_sidechats_v1';
+  const SIDE_QUESTION_TAB_PREFIX = 'side_question__';
+  const SIDE_QUESTION_DRAFT_TAB = 'side_question__draft';
+
+  let sideChatUnreadMap = loadPersistedSideChatUnread();
+  let knownSideChatSnap = new Map(); // sideId -> { parentId, summary, running, stepCount, lastModifiedTime }
+  let sideChatBaselineReady = false;
+  let lastSideQuestionsByParent = null;
+  let sideChatUnreadCardEl = null;
+  let lastUnreadCardSig = '';
+
+  function loadPersistedSideChatUnread() {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return {};
+      const raw = window.localStorage.getItem(SIDECHAT_UNREAD_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const clean = {};
+      for (const [sid, entry] of Object.entries(parsed)) {
+        if (!sid || !entry || typeof entry !== 'object') continue;
+        const parentId = String(entry.parentId || '').trim();
+        if (!parentId) continue;
+        clean[sid] = {
+          parentId,
+          title: String(entry.title || 'Side Chat').trim() || 'Side Chat',
+          finishedAt: Number.isFinite(entry.finishedAt) && entry.finishedAt > 0 ? entry.finishedAt : Date.now(),
+        };
+      }
+      return clean;
+    } catch {
+      return {};
+    }
+  }
+
+  function persistSideChatUnread() {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      const keys = Object.keys(sideChatUnreadMap);
+      if (keys.length === 0) {
+        window.localStorage.removeItem(SIDECHAT_UNREAD_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(SIDECHAT_UNREAD_STORAGE_KEY, JSON.stringify(sideChatUnreadMap));
+      }
+    } catch {
+      // ignore storage quota/privacy errors
+    }
+  }
+
+  function parseSideFinishedAtMs(isoStr, fallbackMs) {
+    if (isoStr) {
+      const ts = Date.parse(String(isoStr));
+      if (Number.isFinite(ts) && ts > 0) return ts;
+    }
+    return fallbackMs;
+  }
+
+  function formatSideRelativeTime(tsMs, nowMs = Date.now()) {
+    const diffSec = Math.max(0, Math.floor((nowMs - (Number(tsMs) || nowMs)) / 1000));
+    if (diffSec < 45) return 'Just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    return `${Math.floor(diffHr / 24)}d ago`;
+  }
+
+  function isRightSidePanelOpen() {
+    const btn = doc.querySelector('[data-testid="toggle-aux-sidebar"]');
+    if (btn) {
+      const exp = btn.getAttribute('aria-expanded');
+      if (exp === 'true') return true;
+      if (exp === 'false') return false;
+    }
+    const split = doc.querySelector('[data-testid="aux-pane-split"]');
+    if (split && split.children && split.children.length >= 3) {
+      const r = split.children[2].getBoundingClientRect?.();
+      if (r && r.width > 20) return true;
+    }
+    return false;
+  }
+
+  function isOverviewPanelOpen() {
+    const btn = doc.querySelector('[data-testid="toggle-overview-panel"]');
+    if (btn) {
+      const pressed = btn.getAttribute('aria-pressed');
+      if (pressed === 'true') return true;
+      if (pressed === 'false') return false;
+    }
+    const mainConvId = detectMainConversationId();
+    const store = getReduxStore();
+    if (mainConvId && store) {
+      try {
+        const ovMap = store.getState()?.sidePanelV2?.overviewPanelOpen;
+        if (ovMap && typeof ovMap[mainConvId] === 'boolean') return ovMap[mainConvId];
+      } catch {
+        // ignore store read errors
+      }
+    }
+    return false;
+  }
+
+  function getActiveViewedSideChatId() {
+    if (!isRightSidePanelOpen()) return '';
+    const mainConvId = detectMainConversationId();
+    const store = getReduxStore();
+    if (mainConvId && store) {
+      try {
+        const activeTabId = store.getState()?.sidePanelV2?.conversationPanes?.[mainConvId]?.activeTabId;
+        if (
+          typeof activeTabId === 'string' &&
+          activeTabId !== SIDE_QUESTION_DRAFT_TAB &&
+          activeTabId.startsWith(SIDE_QUESTION_TAB_PREFIX)
+        ) {
+          const sid = activeTabId.slice(SIDE_QUESTION_TAB_PREFIX.length).trim();
+          if (sid) return sid;
+        }
+      } catch {
+        // ignore store read errors
+      }
+    }
+    return '';
+  }
+
+  function markSideChatRead(sideId) {
+    if (!sideId || !sideChatUnreadMap[sideId]) return false;
+    delete sideChatUnreadMap[sideId];
+    persistSideChatUnread();
+    return true;
+  }
+
+  function markParentSideChatsRead(parentId) {
+    if (!parentId) return false;
+    let changed = false;
+    for (const [sid, entry] of Object.entries(sideChatUnreadMap)) {
+      if (entry && entry.parentId === parentId) {
+        delete sideChatUnreadMap[sid];
+        changed = true;
+      }
+    }
+    if (changed) persistSideChatUnread();
+    return changed;
+  }
+
+  function getUnreadSideChatsByParent() {
+    const counts = {};
+    for (const entry of Object.values(sideChatUnreadMap)) {
+      if (!entry || !entry.parentId) continue;
+      counts[entry.parentId] = (counts[entry.parentId] || 0) + 1;
+    }
+    return counts;
+  }
+
+  function getUnreadSideChatsForParent(parentId) {
+    if (!parentId) return [];
+    const items = [];
+    for (const [id, entry] of Object.entries(sideChatUnreadMap)) {
+      if (!entry || entry.parentId !== parentId) continue;
+      items.push({
+        id,
+        parentId: entry.parentId,
+        title: entry.title || 'Side Chat',
+        finishedAt: entry.finishedAt || 0,
+      });
+    }
+    items.sort((a, b) => (b.finishedAt - a.finishedAt) || a.id.localeCompare(b.id));
+    return items;
+  }
+
+  function reconcileSideChatUnread(sideQuestionsByParent, opts = {}) {
+    const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+    const viewedSideId = typeof opts.viewedSideId === 'string' ? opts.viewedSideId : getActiveViewedSideChatId();
+    let changed = false;
+
+    if (sideQuestionsByParent && typeof sideQuestionsByParent === 'object') {
+      lastSideQuestionsByParent = sideQuestionsByParent;
+      const currentMap = new Map();
+      for (const [parentId, list] of Object.entries(sideQuestionsByParent)) {
+        if (!parentId || !Array.isArray(list)) continue;
+        for (const item of list) {
+          if (!item || !item.id) continue;
+          currentMap.set(item.id, {
+            id: String(item.id),
+            parentId: String(parentId),
+            summary: String(item.summary || '').trim(),
+            running: Boolean(item.running),
+            stepCount: Number.isFinite(item.stepCount) ? item.stepCount : 0,
+            lastModifiedTime: String(item.lastModifiedTime || '').trim(),
+          });
+        }
+      }
+
+      if (!sideChatBaselineReady) {
+        knownSideChatSnap = currentMap;
+        sideChatBaselineReady = true;
+        // Prune persisted unread IDs that no longer exist on the server and refresh titles.
+        for (const [sid, entry] of Object.entries(sideChatUnreadMap)) {
+          const cur = currentMap.get(sid);
+          if (!cur) {
+            delete sideChatUnreadMap[sid];
+            changed = true;
+          } else if (cur.summary && cur.summary !== entry.title) {
+            entry.title = cur.summary;
+            changed = true;
+          }
+        }
+      } else {
+        for (const [sid, cur] of currentMap.entries()) {
+          const prev = knownSideChatSnap.get(sid);
+          if (cur.running) {
+            if (sideChatUnreadMap[sid]) {
+              delete sideChatUnreadMap[sid];
+              changed = true;
+            }
+          } else {
+            const finishedFromRunning = Boolean(prev && prev.running);
+            const advancedWhileIdle = Boolean(
+              prev &&
+              !prev.running &&
+              ((cur.stepCount > 0 && cur.stepCount > (prev.stepCount || 0)) ||
+                (cur.lastModifiedTime && prev.lastModifiedTime && cur.lastModifiedTime > prev.lastModifiedTime)),
+            );
+            const brandNewFinished = !prev;
+            if (finishedFromRunning || advancedWhileIdle || brandNewFinished) {
+              if (sid !== viewedSideId) {
+                sideChatUnreadMap[sid] = {
+                  parentId: cur.parentId,
+                  title: cur.summary || sideChatUnreadMap[sid]?.title || 'Side Chat',
+                  finishedAt: parseSideFinishedAtMs(cur.lastModifiedTime, nowMs),
+                };
+                changed = true;
+              }
+            } else if (sideChatUnreadMap[sid] && cur.summary && cur.summary !== sideChatUnreadMap[sid].title) {
+              sideChatUnreadMap[sid].title = cur.summary;
+              changed = true;
+            }
+          }
+        }
+        // Remove deleted side chats from unread map.
+        for (const sid of Object.keys(sideChatUnreadMap)) {
+          if (!currentMap.has(sid)) {
+            delete sideChatUnreadMap[sid];
+            changed = true;
+          }
+        }
+        knownSideChatSnap = currentMap;
+      }
+    }
+
+    if (viewedSideId && sideChatUnreadMap[viewedSideId]) {
+      delete sideChatUnreadMap[viewedSideId];
+      changed = true;
+    }
+
+    if (changed) persistSideChatUnread();
+    return changed;
+  }
+
+  function openSideChatInPanel(parentId, sideId) {
+    if (!parentId || !sideId) return false;
+    markSideChatRead(sideId);
+
+    let dispatched = false;
+    const store = getReduxStore();
+    if (store && typeof store.dispatch === 'function') {
+      try {
+        store.dispatch({
+          type: 'sidePanelV2/setContent',
+          payload: {
+            panelScope: { kind: 'cascadeId', cascadeId: parentId },
+            content: {
+              type: 'sideQuestionView',
+              sideQuestionView: { cascadeId: sideId, parentCascadeId: parentId },
+            },
+            keepOpen: true,
+          },
+        });
+        dispatched = true;
+        if (!isRightSidePanelOpen()) {
+          store.dispatch({
+            type: 'sidePanel/setSidePanelOpen',
+            payload: {
+              panelScope: { kind: 'cascadeId', cascadeId: parentId },
+              isOpen: true,
+            },
+          });
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    window.setTimeout(() => {
+      if (!isRightSidePanelOpen()) {
+        const toggleBtn = doc.querySelector('[data-testid="toggle-aux-sidebar"]');
+        if (toggleBtn && typeof toggleBtn.click === 'function') {
+          try {
+            toggleBtn.click();
+          } catch {
+            // ignore click errors
+          }
+        }
+      }
+      refreshSidebarAndUnreadUI();
+    }, 40);
+
+    refreshSidebarAndUnreadUI();
+    return dispatched;
+  }
+
+  function removeFloatingSideChatUnreadCard() {
+    if (sideChatUnreadCardEl) {
+      try {
+        sideChatUnreadCardEl.remove();
+      } catch {
+        // ignore
+      }
+      sideChatUnreadCardEl = null;
+    }
+    lastUnreadCardSig = '';
+  }
+
+  function clearOverviewSideQuestionHighlights() {
+    for (const row of queryAllByTestId(doc.body, 'side-question-row')) {
+      row.removeAttribute('data-agy-side-unread');
+      row.removeAttribute('data-agy-side-running');
+    }
+    for (const pill of doc.querySelectorAll('.agy-overview-side-unread-pill')) {
+      pill.remove();
+    }
+  }
+
+  function renderOverviewSideQuestionHighlights(enabled) {
+    const rows = queryAllByTestId(doc.body, 'side-question-row');
+    if (!enabled) {
+      clearOverviewSideQuestionHighlights();
+      return;
+    }
+    let sectionRoot = null;
+    let sectionUnread = 0;
+    for (const row of rows) {
+      const sid = String(row.getAttribute('data-cascade-id') || '').trim();
+      const isUnread = Boolean(sid && sideChatUnreadMap[sid]);
+      const isRunning = Boolean(sid && knownSideChatSnap.get(sid)?.running);
+      setRowFlagAttr(row, 'data-agy-side-unread', isUnread);
+      setRowFlagAttr(row, 'data-agy-side-running', isRunning);
+      if (isUnread) sectionUnread++;
+      if (!sectionRoot && row.parentElement && row.parentElement.parentElement) {
+        sectionRoot = row.parentElement.parentElement;
+      }
+      if (sid && !row.dataset?.agySideUnreadBound) {
+        if (row.dataset) row.dataset.agySideUnreadBound = '1';
+        row.addEventListener(
+          'click',
+          () => {
+            if (markSideChatRead(sid)) {
+              refreshSidebarAndUnreadUI();
+            }
+          },
+          true,
+        );
+      }
+    }
+
+    // Update/remove unread pill on the native "Side Questions" section header inside Overview.
+    for (const pill of doc.querySelectorAll('.agy-overview-side-unread-pill')) {
+      if (!sectionRoot || !sectionRoot.contains(pill) || sectionUnread === 0) {
+        pill.remove();
+      }
+    }
+    if (sectionRoot && sectionUnread > 0) {
+      const headerEl = sectionRoot.firstElementChild;
+      if (headerEl) {
+        let pill = headerEl.querySelector('.agy-overview-side-unread-pill');
+        if (!pill) {
+          pill = doc.createElement('span');
+          pill.className = 'agy-overview-side-unread-pill';
+          pill.setAttribute('data-agy-own', '1');
+          headerEl.appendChild(pill);
+        }
+        const txt = `${sectionUnread} new`;
+        if (pill.textContent !== txt) pill.textContent = txt;
+      }
+    }
+  }
+
+  function computeFloatingUnreadTop() {
+    const anchor =
+      doc.querySelector('[data-testid="toggle-overview-panel"]') ||
+      doc.querySelector('[data-testid="toggle-aux-sidebar"]');
+    const r = anchor?.getBoundingClientRect?.();
+    if (r && r.bottom > 0 && r.bottom < 120) {
+      return Math.max(46, Math.round(r.bottom + 10));
+    }
+    return 48;
+  }
+
+  function renderFloatingSideChatUnreadCard(enabled, theme) {
+    if (!enabled || isRightSidePanelOpen() || isOverviewPanelOpen()) {
+      removeFloatingSideChatUnreadCard();
+      return;
+    }
+    const mainConvId = detectMainConversationId();
+    const items = getUnreadSideChatsForParent(mainConvId);
+    if (!mainConvId || items.length === 0) {
+      removeFloatingSideChatUnreadCard();
+      return;
+    }
+
+    const topPx = computeFloatingUnreadTop();
+    const nowMs = Date.now();
+    const sig = `${theme}|${mainConvId}|${topPx}|${items.map((it) => `${it.id}:${it.title}:${formatSideRelativeTime(it.finishedAt, nowMs)}`).join('|')}`;
+    if (sideChatUnreadCardEl && sideChatUnreadCardEl.isConnected && sig === lastUnreadCardSig) {
+      return;
+    }
+    lastUnreadCardSig = sig;
+
+    if (!sideChatUnreadCardEl || !sideChatUnreadCardEl.isConnected) {
+      sideChatUnreadCardEl = doc.createElement('div');
+      sideChatUnreadCardEl.className = 'agy-sidechat-unread-card';
+      sideChatUnreadCardEl.setAttribute('data-agy-own', '1');
+      sideChatUnreadCardEl.setAttribute('data-testid', 'agy-sidechat-unread-card');
+      doc.body.appendChild(sideChatUnreadCardEl);
+    }
+    sideChatUnreadCardEl.style.top = `${topPx}px`;
+    sideChatUnreadCardEl.setAttribute('data-agy-theme', theme || detectTheme());
+
+    sideChatUnreadCardEl.innerHTML = '';
+
+    const header = doc.createElement('div');
+    header.className = 'agy-scu-header';
+
+    const titleWrap = doc.createElement('div');
+    titleWrap.className = 'agy-scu-title-wrap';
+    const iconSvg = svgEl('svg', {
+      class: 'agy-scu-icon',
+      width: '13',
+      height: '13',
+      viewBox: '0 -960 960 960',
+      fill: 'currentColor',
+      'aria-hidden': 'true',
+    });
+    iconSvg.appendChild(svgEl('path', { d: SIDE_CHAT_ICON_PATH }));
+    titleWrap.appendChild(iconSvg);
+
+    const titleText = doc.createElement('span');
+    titleText.className = 'agy-scu-title';
+    titleText.textContent = 'Side Chats';
+    titleWrap.appendChild(titleText);
+
+    const badge = doc.createElement('span');
+    badge.className = 'agy-scu-count';
+    badge.textContent = String(items.length);
+    titleWrap.appendChild(badge);
+    header.appendChild(titleWrap);
+
+    const clearBtn = doc.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'agy-scu-clear';
+    clearBtn.textContent = 'Clear';
+    clearBtn.title = 'Mark all side chats read';
+    clearBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (markParentSideChatsRead(mainConvId)) {
+        refreshSidebarAndUnreadUI();
+      }
+    });
+    header.appendChild(clearBtn);
+    sideChatUnreadCardEl.appendChild(header);
+
+    const listEl = doc.createElement('div');
+    listEl.className = 'agy-scu-list';
+
+    for (const item of items) {
+      const row = doc.createElement('div');
+      row.className = 'agy-scu-item';
+      row.setAttribute('role', 'button');
+      row.setAttribute('tabindex', '0');
+      row.setAttribute('data-sidechat-id', item.id);
+      row.addEventListener('click', () => {
+        openSideChatInPanel(item.parentId, item.id);
+      });
+      row.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openSideChatInPanel(item.parentId, item.id);
+        }
+      });
+
+      const dot = doc.createElement('span');
+      dot.className = 'agy-scu-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      row.appendChild(dot);
+
+      const textCol = doc.createElement('div');
+      textCol.className = 'agy-scu-text';
+
+      const nameEl = doc.createElement('div');
+      nameEl.className = 'agy-scu-item-title';
+      nameEl.textContent = item.title || 'Side Chat';
+      textCol.appendChild(nameEl);
+
+      const metaEl = doc.createElement('div');
+      metaEl.className = 'agy-scu-item-meta';
+      metaEl.textContent = formatSideRelativeTime(item.finishedAt, nowMs);
+      textCol.appendChild(metaEl);
+
+      row.appendChild(textCol);
+
+      const dismissBtn = doc.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'agy-scu-dismiss';
+      dismissBtn.textContent = '×';
+      dismissBtn.title = 'Mark as read';
+      dismissBtn.setAttribute('aria-label', 'Mark as read');
+      dismissBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (markSideChatRead(item.id)) {
+          refreshSidebarAndUnreadUI();
+        }
+      });
+      row.appendChild(dismissBtn);
+
+      listEl.appendChild(row);
+    }
+
+    sideChatUnreadCardEl.appendChild(listEl);
+  }
+
+  /* ==========================================================================
+     User Message Bubble Mode Styling (/swarm · /teamwork · /btw)
+     ========================================================================== */
+
+  const USER_MSG_CMD_RE = /(?:^|[\s\n])\/(teamwork|swarm|btw)(?=$|[\s\n,:;.!?])/i;
+  const USER_MSG_MENTION_RE = /^\/?(teamwork|swarm|btw)$/i;
+
+  function detectUserMessageCommandMode(rawText) {
+    if (!rawText) return null;
+    // Strip fenced code blocks and inline code so pasted code never false-triggers.
+    const cleaned = String(rawText)
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`[^`\n]*`/g, ' ');
+    const m = USER_MSG_CMD_RE.exec(cleaned);
+    if (!m || !m[1]) return null;
+    return m[1].toLowerCase();
+  }
+
+  function detectUserMessageMentionMode(bubbleEl) {
+    if (!bubbleEl) return null;
+    const scopes = [bubbleEl];
+    const outer = bubbleEl.parentElement?.parentElement;
+    if (outer) {
+      const att = findDescendantByTestId(outer, 'user-message-attachments');
+      if (att) scopes.push(att);
+    }
+    for (const scope of scopes) {
+      const mentions = typeof scope.querySelectorAll === 'function'
+        ? scope.querySelectorAll('.context-scope-mention')
+        : [];
+      for (const el of mentions) {
+        const txt = String(el.textContent || '').trim();
+        const m = USER_MSG_MENTION_RE.exec(txt);
+        if (m && m[1]) return m[1].toLowerCase();
+        // Also inspect React fiber slashCommand name when available
+        try {
+          const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+          if (fk) {
+            let n = el[fk];
+            for (let i = 0; n && i < 6; i++) {
+              const sc = n.memoizedProps?.item?.scopeItem;
+              if (sc?.case === 'slashCommand') {
+                const nm = String(sc.value?.info?.name || '').trim();
+                const fm = USER_MSG_MENTION_RE.exec(nm);
+                if (fm && fm[1]) return fm[1].toLowerCase();
+              }
+              n = n.child || n.return;
+            }
+          }
+        } catch {
+          // ignore fiber errors
+        }
+      }
+    }
+    return null;
+  }
+
+  function extractNonCodeMessageText(contentEl) {
+    if (!contentEl) return '';
+    // If DOM TreeWalker/childNodes is available, skip code cards & <pre>/<code> nodes.
+    const parts = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        parts.push(node.nodeValue || '');
+        return;
+      }
+      if (node.nodeType === 1) {
+        const tag = String(node.tagName || '').toUpperCase();
+        if (tag === 'PRE' || tag === 'CODE') return;
+        const cls = typeof node.className === 'string' ? node.className : '';
+        if (
+          cls.includes('agy-user-code-card') ||
+          cls.includes('agy-user-inline-code') ||
+          cls.includes('agy-msg-mode-chip')
+        ) {
+          return;
+        }
+        const kids = node.childNodes || node.children;
+        if (kids && kids.length) {
+          for (const ch of kids) walk(ch);
+          return;
+        }
+      }
+      if (typeof node.textContent === 'string' && (!node.childNodes || node.childNodes.length === 0)) {
+        parts.push(node.textContent);
+      }
+    };
+    walk(contentEl);
+    if (parts.length === 0 && typeof contentEl.textContent === 'string') {
+      return contentEl.textContent;
+    }
+    return parts.join('');
+  }
+
+  function isBubbleInsideSideChatPane(bubbleEl) {
+    if (!bubbleEl) return false;
+    let cur = bubbleEl.parentElement;
+    for (let i = 0; cur && cur !== doc.body && i < 16; i++) {
+      if (findDescendantByTestId(cur, 'side-question-tab-composer')) {
+        if (!findDescendantByTestId(cur, 'conversation-row-sidebar')) {
+          return true;
+        }
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    const split = doc.querySelector('[data-testid="aux-pane-split"]');
+    if (!split || !split.children || split.children.length < 3) return false;
+    const rightPane = split.children[2];
+    if (!rightPane || typeof rightPane.contains !== 'function' || !rightPane.contains(bubbleEl)) {
+      return false;
+    }
+    if (findDescendantByTestId(rightPane, 'side-question-tab-composer')) return true;
+    return Boolean(getActiveViewedSideChatId());
+  }
+
+  function buildUserMsgModeChip(mode) {
+    const chip = doc.createElement('span');
+    chip.className = 'agy-msg-mode-chip';
+    chip.setAttribute('data-agy-own', '1');
+    chip.setAttribute('data-agy-chip-mode', mode);
+    chip.setAttribute('aria-hidden', 'true');
+
+    let svg;
+    let label = '';
+    if (mode === 'swarm') {
+      label = 'Swarm';
+      svg = svgEl('svg', {
+        class: 'agy-msg-mode-chip-svg',
+        width: '12',
+        height: '12',
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '2',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      });
+      svg.appendChild(svgEl('path', { d: 'M10.5 10.2C9.2 5.8 13.4 3.8 15.4 6.8c1 1.5.4 3.2-1.2 3.7' }));
+      svg.appendChild(svgEl('ellipse', { cx: '11.8', cy: '14.8', rx: '6.6', ry: '4.3' }));
+      svg.appendChild(svgEl('path', { d: 'M11.2 10.6v8.4M14.8 11.1v7.4' }));
+      svg.appendChild(svgEl('circle', { cx: '7.6', cy: '14.1', r: '1', fill: 'currentColor', stroke: 'none' }));
+      svg.appendChild(svgEl('path', { d: 'M6.8 11.4L4.4 9' }));
+      svg.appendChild(svgEl('path', { d: 'M18.5 14.8h2.3' }));
+    } else if (mode === 'teamwork') {
+      label = 'Teamwork';
+      svg = svgEl('svg', {
+        class: 'agy-msg-mode-chip-svg',
+        width: '12',
+        height: '12',
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '2',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      });
+      svg.appendChild(svgEl('path', { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' }));
+      svg.appendChild(svgEl('circle', { cx: '9', cy: '7', r: '3.2' }));
+      svg.appendChild(svgEl('path', { d: 'M22 21v-2a4 4 0 0 0-3-3.87' }));
+      svg.appendChild(svgEl('path', { d: 'M16 3.13a3.2 3.2 0 0 1 0 6.2' }));
+    } else {
+      label = 'Side Chat';
+      svg = svgEl('svg', {
+        class: 'agy-msg-mode-chip-svg',
+        width: '12',
+        height: '12',
+        viewBox: '0 -960 960 960',
+        fill: 'currentColor',
+      });
+      svg.appendChild(svgEl('path', { d: SIDE_CHAT_ICON_PATH }));
+    }
+
+    chip.appendChild(svg);
+    const txt = doc.createElement('span');
+    txt.textContent = label;
+    chip.appendChild(txt);
+    return chip;
+  }
+
+  function clearUserMessageModeStyles() {
+    for (const el of doc.querySelectorAll('.agy-msg-mode-chip')) {
+      el.remove();
+    }
+    for (const b of doc.querySelectorAll('[data-agy-msg-mode], [data-agy-msg-running]')) {
+      b.removeAttribute('data-agy-msg-mode');
+      b.removeAttribute('data-agy-msg-running');
+    }
+    for (const f of doc.querySelectorAll('[data-agy-msg-frame-mode]')) {
+      f.removeAttribute('data-agy-msg-frame-mode');
+    }
+  }
+
+  function renderUserMessageModeStyles(enabled, ctx = {}) {
+    if (!enabled) {
+      clearUserMessageModeStyles();
+      return;
+    }
+    const bubbles = queryAllByTestId(doc.body, 'user-message-bubble');
+    if (bubbles.length === 0) return;
+
+    const mainConvId = ctx.mainConvId || detectMainConversationId();
+    const swarmRunning = Boolean(mainConvId && ctx.swarmMap && ctx.swarmMap[mainConvId]?.running > 0);
+    const teamworkRunning = Boolean(mainConvId && ctx.teamworkMap && ctx.teamworkMap[mainConvId]?.running > 0);
+    let sideRunning = Boolean(mainConvId && ctx.sideRunningSet && ctx.sideRunningSet.has(mainConvId));
+    if (!sideRunning) {
+      for (const [slotKey, slot] of slots.entries()) {
+        if (slotKey !== 'main' && isSlotConnected(slot) && detectGenerating(slot.composerBox)) {
+          sideRunning = true;
+          break;
+        }
+      }
+    }
+
+    const lastByMode = { swarm: null, teamwork: null, btw: null };
+    const matchedBubbles = [];
+
+    for (const bubble of bubbles) {
+      const contentEl = findDescendantByTestId(bubble, 'user-message-content') || bubble;
+      const inSide = isBubbleInsideSideChatPane(bubble);
+      const mentionMode = detectUserMessageMentionMode(bubble);
+      const cmdMode = mentionMode || detectUserMessageCommandMode(extractNonCodeMessageText(contentEl));
+      const mode = cmdMode || (inSide ? 'btw' : null);
+      const frame = bubble.parentElement && typeof bubble.parentElement.className === 'string' && bubble.parentElement.className.includes('agy-user-bubble-frame')
+        ? bubble.parentElement
+        : null;
+
+      if (!mode) {
+        if (bubble.hasAttribute('data-agy-msg-mode')) bubble.removeAttribute('data-agy-msg-mode');
+        if (bubble.hasAttribute('data-agy-msg-running')) bubble.removeAttribute('data-agy-msg-running');
+        if (frame && frame.hasAttribute('data-agy-msg-frame-mode')) frame.removeAttribute('data-agy-msg-frame-mode');
+        const oldChip = bubble.querySelector('.agy-msg-mode-chip');
+        if (oldChip) oldChip.remove();
+        continue;
+      }
+
+      if (bubble.getAttribute('data-agy-msg-mode') !== mode) {
+        bubble.setAttribute('data-agy-msg-mode', mode);
+      }
+      if (frame && frame.getAttribute('data-agy-msg-frame-mode') !== mode) {
+        frame.setAttribute('data-agy-msg-frame-mode', mode);
+      }
+
+      const existingChip = bubble.querySelector('.agy-msg-mode-chip');
+      if (!existingChip || existingChip.getAttribute('data-agy-chip-mode') !== mode) {
+        if (existingChip) existingChip.remove();
+        const chip = buildUserMsgModeChip(mode);
+        bubble.insertBefore(chip, bubble.firstChild);
+      }
+
+      lastByMode[mode] = bubble;
+      matchedBubbles.push({ bubble, mode });
+    }
+
+    for (const { bubble, mode } of matchedBubbles) {
+      const isLatestRunning =
+        bubble === lastByMode[mode] &&
+        ((mode === 'swarm' && swarmRunning) ||
+          (mode === 'teamwork' && teamworkRunning) ||
+          (mode === 'btw' && sideRunning));
+      setRowFlagAttr(bubble, 'data-agy-msg-running', isLatestRunning);
+    }
+  }
+
+  function renderSideChatUnreadUI(enabled, theme) {
+    const viewedId = getActiveViewedSideChatId();
+    if (viewedId) markSideChatRead(viewedId);
+    renderOverviewSideQuestionHighlights(enabled);
+    renderFloatingSideChatUnreadCard(enabled, theme);
+  }
+
+  function refreshSidebarAndUnreadUI() {
+    const cfg = lastPayload?.config || {};
+    const features = cfg.features || {};
+    const glowEnabled = features.glow !== false && (cfg.glowMode || 'always') !== 'off';
+    renderSidebar(
+      detectTheme(),
+      features.sidebar !== false,
+      glowEnabled,
+      lastPayload?.sideRunningParentIds,
+      lastPayload?.sideHasParentIds,
+      lastPayload?.swarmByParent,
+      lastPayload?.sideQuestionsByParent,
+      lastPayload?.teamworkByParent,
+    );
+  }
+
+  function renderSidebar(theme, enabled, glowEnabled = true, sideRunningIds = null, sideHasIds = null, swarmByParent = null, sideQuestionsByParent = null, teamworkByParent = null) {
     syncRootAttributes(theme, enabled, glowEnabled, modelPickerEnabled, codeBlockEnabled);
+    if (sideQuestionsByParent && typeof sideQuestionsByParent === 'object') {
+      reconcileSideChatUnread(sideQuestionsByParent);
+    } else {
+      const viewedId = getActiveViewedSideChatId();
+      if (viewedId) markSideChatRead(viewedId);
+    }
     const rows = queryAllByTestId(doc.body, 'conversation-row-sidebar');
     if (!enabled) {
-      for (const el of doc.querySelectorAll('.agy-sidebar-side-dot, .agy-sidebar-swarm, .agy-sidebar-pin-btn')) {
+      for (const el of doc.querySelectorAll('.agy-sidebar-side-dot, .agy-sidebar-swarm, .agy-sidebar-teamwork, .agy-sidebar-pin-btn')) {
         el.remove();
       }
       for (const row of rows) {
         row.removeAttribute('data-agy-side-has');
         row.removeAttribute('data-agy-side-running');
+        row.removeAttribute('data-agy-side-unread');
         row.removeAttribute('data-agy-swarm-has');
         row.removeAttribute('data-agy-swarm-running');
+        row.removeAttribute('data-agy-teamwork-has');
+        row.removeAttribute('data-agy-teamwork-running');
       }
+      renderSideChatUnreadUI(false, theme);
+      renderUserMessageModeStyles(false);
       return;
     }
 
@@ -1509,25 +2454,49 @@
 
     const { runningSet: sideRunningSet, hasSet: sideHasSet } = computeActiveSideSets(mergedSideRunning, mergedSideHas);
     const swarmMap = mergeSwarmMaps(storeAct?.swarmByParent, swarmByParent);
+    const teamworkMap = mergeSwarmMaps(storeAct?.teamworkByParent, teamworkByParent);
+    const unreadByParent = getUnreadSideChatsByParent();
 
     for (const row of rows) {
       ensureSidebarPinButton(row);
       const id = extractRowConversationId(row);
       const isSideRunning = Boolean(id && sideRunningSet.has(id));
-      const hasSide = Boolean(id && (sideHasSet.has(id) || isSideRunning));
+      const unreadCount = id ? (unreadByParent[id] || 0) : 0;
+      const hasSide = Boolean(id && (sideHasSet.has(id) || isSideRunning || unreadCount > 0));
       const swarmInfo = id && swarmMap ? swarmMap[id] : null;
       const swarmRunning = swarmInfo && Number.isFinite(swarmInfo.running) && swarmInfo.running > 0 ? Math.floor(swarmInfo.running) : 0;
       const swarmTotal = swarmInfo && Number.isFinite(swarmInfo.total) && swarmInfo.total > 0 ? Math.floor(swarmInfo.total) : swarmRunning;
       const hasSwarm = swarmTotal > 0 || swarmRunning > 0;
       const isSwarmRunning = swarmRunning > 0;
 
+      const twInfo = id && teamworkMap ? teamworkMap[id] : null;
+      const twRunning = twInfo && Number.isFinite(twInfo.running) && twInfo.running > 0 ? Math.floor(twInfo.running) : 0;
+      const twTotal = twInfo && Number.isFinite(twInfo.total) && twInfo.total > 0 ? Math.floor(twInfo.total) : twRunning;
+      const hasTeamwork = twTotal > 0 || twRunning > 0;
+      const isTeamworkRunning = twRunning > 0;
+
       setRowFlagAttr(row, 'data-agy-side-has', hasSide);
       setRowFlagAttr(row, 'data-agy-side-running', isSideRunning);
+      setRowFlagAttr(row, 'data-agy-side-unread', unreadCount > 0);
       setRowFlagAttr(row, 'data-agy-swarm-has', hasSwarm);
       setRowFlagAttr(row, 'data-agy-swarm-running', isSwarmRunning);
+      setRowFlagAttr(row, 'data-agy-teamwork-has', hasTeamwork);
+      setRowFlagAttr(row, 'data-agy-teamwork-running', isTeamworkRunning);
 
       const statusEl = row.querySelector('.agy-row-status');
       if (!statusEl) continue;
+
+      const existingTeamwork = statusEl.querySelector('.agy-sidebar-teamwork');
+      if (hasTeamwork) {
+        let tw = existingTeamwork;
+        if (!tw) {
+          tw = buildSidebarTeamworkIcon();
+          statusEl.insertBefore(tw, statusEl.firstChild);
+        }
+        syncSidebarTeamworkEl(tw, twRunning, twTotal);
+      } else if (existingTeamwork) {
+        existingTeamwork.remove();
+      }
 
       const existingSwarm = statusEl.querySelector('.agy-sidebar-swarm');
       if (hasSwarm) {
@@ -1548,12 +2517,19 @@
           dot = buildSidebarSideIcon();
           statusEl.insertBefore(dot, statusEl.firstChild);
         }
-        const sideTip = isSideRunning ? 'Side chat running' : 'Side chat';
-        if (dot.getAttribute('title') !== sideTip) dot.setAttribute('title', sideTip);
+        syncSidebarSideEl(dot, isSideRunning, unreadCount);
       } else if (existingSide) {
         existingSide.remove();
       }
     }
+
+    renderSideChatUnreadUI(true, theme);
+    renderUserMessageModeStyles(true, {
+      mainConvId: detectMainConversationId(),
+      swarmMap,
+      teamworkMap,
+      sideRunningSet,
+    });
   }
 
   function render(payload) {
@@ -1607,6 +2583,8 @@
       payload.sideRunningParentIds,
       payload.sideHasParentIds,
       payload.swarmByParent,
+      payload.sideQuestionsByParent,
+      payload.teamworkByParent,
     );
     renderTitlebarQuota(payload, theme);
     syncAllTriggerEffortBadges();
@@ -4796,26 +5774,31 @@
           if (st && typeof st === 'object' && st.trajectorySummaries) {
             cachedReduxStore = candidate;
             if (!reduxStoreUnsub && typeof candidate.subscribe === 'function') {
+              let lastSpPanesRef = null;
+              let lastSpOvRef = null;
+              let lastSidePanelRef = null;
+              let lastLayoutRef = null;
               reduxStoreUnsub = candidate.subscribe(() => {
                 try {
-                  const ts = cachedReduxStore?.getState?.()?.trajectorySummaries;
-                  if (!ts) return;
-                  if (ts.summaries === cachedStoreSumsRef && ts.externalSummaries === cachedStoreExtRef) return;
+                  const full = cachedReduxStore?.getState?.();
+                  if (!full) return;
+                  const ts = full.trajectorySummaries;
+                  const sp2 = full.sidePanelV2;
+                  const sumsChanged = ts && (ts.summaries !== cachedStoreSumsRef || ts.externalSummaries !== cachedStoreExtRef);
+                  const uiChanged =
+                    (sp2 && (sp2.conversationPanes !== lastSpPanesRef || sp2.overviewPanelOpen !== lastSpOvRef)) ||
+                    full.sidePanel !== lastSidePanelRef ||
+                    full.multiConvoLayout !== lastLayoutRef;
+                  if (!sumsChanged && !uiChanged) return;
+                  lastSpPanesRef = sp2?.conversationPanes || null;
+                  lastSpOvRef = sp2?.overviewPanelOpen || null;
+                  lastSidePanelRef = full.sidePanel || null;
+                  lastLayoutRef = full.multiConvoLayout || null;
                   if (sidebarSyncTimer) return;
                   sidebarSyncTimer = window.setTimeout(() => {
                     sidebarSyncTimer = null;
-                    const cfg = lastPayload?.config || {};
-                    const features = cfg.features || {};
-                    const glowEnabled = features.glow !== false && (cfg.glowMode || 'always') !== 'off';
-                    renderSidebar(
-                      detectTheme(),
-                      features.sidebar !== false,
-                      glowEnabled,
-                      lastPayload?.sideRunningParentIds,
-                      lastPayload?.sideHasParentIds,
-                      lastPayload?.swarmByParent,
-                    );
-                  }, 150);
+                    refreshSidebarAndUnreadUI();
+                  }, 120);
                 } catch {
                   // ignore store listener errors
                 }
@@ -4966,12 +5949,15 @@
           lastPayload?.sideRunningParentIds,
           lastPayload?.sideHasParentIds,
           lastPayload?.swarmByParent,
+          lastPayload?.sideQuestionsByParent,
+          lastPayload?.teamworkByParent,
         );
         injectIntoNativeContextPanel();
         hijackNativeModelMenuIfOpen();
         syncAllTriggerEffortBadges();
         attachCodeBlockEditors();
         renderUserMessageCodeBlocks();
+        window.__agyPixelCompanions?.syncSettingsPage?.();
         notifyDaemonIfNeeded();
       }, 200);
     });
@@ -5026,8 +6012,20 @@
     for (const row of queryAllByTestId(doc.body, 'conversation-row-sidebar')) {
       row.removeAttribute('data-agy-side-has');
       row.removeAttribute('data-agy-side-running');
+      row.removeAttribute('data-agy-side-unread');
       row.removeAttribute('data-agy-swarm-has');
       row.removeAttribute('data-agy-swarm-running');
+      row.removeAttribute('data-agy-teamwork-has');
+      row.removeAttribute('data-agy-teamwork-running');
+    }
+    clearOverviewSideQuestionHighlights();
+    removeFloatingSideChatUnreadCard();
+    clearUserMessageModeStyles();
+    for (const sc of doc.querySelectorAll('[data-testid="settings-main-scroller"]')) {
+      sc.removeAttribute('data-agy-companions-page');
+    }
+    for (const sb of doc.querySelectorAll('[data-testid="settings-sidebar"]')) {
+      sb.classList?.remove('agy-settings-nav-suppressed');
     }
     for (const sel of [
       '.agy-composer-telemetry',
@@ -5038,6 +6036,8 @@
       '.agy-sidebar-side-dot-only',
       '.agy-sidebar-swarm',
       '.agy-sidebar-swarm-only',
+      '.agy-sidebar-teamwork',
+      '.agy-msg-mode-chip',
       '.agy-sidebar-pin',
       '.agy-sidebar-pin-btn',
       '.agy-sidebar-running-border',
@@ -5050,7 +6050,8 @@
       '#agy-model-picker-flyout',
       '#agy-model-picker-tooltip',
       '#agy-pixel-companions-host',
-      '#agy-companions-settings-popover',
+      '#agy-companions-settings-nav-group',
+      '#agy-companions-settings-page',
       '#agy-composer-style',
     ]) {
       for (const el of doc.querySelectorAll(sel)) {
@@ -5116,8 +6117,30 @@
     },
     _debugSidebar: {
       isSwarmWorkerSpec,
+      isTeamworkWorkerSpec,
       extractSidebarActivityFromSummaries,
       mergeSwarmMaps,
+      detectUserMessageCommandMode,
+      renderUserMessageModeStyles,
+    },
+    _debugSideChatUnread: {
+      reconcileSideChatUnread,
+      getUnreadMap: () => ({ ...sideChatUnreadMap }),
+      getUnreadCountByParent: getUnreadSideChatsByParent,
+      getUnreadForParent: getUnreadSideChatsForParent,
+      markSideChatRead,
+      markParentSideChatsRead,
+      openSideChatInPanel,
+      renderSideChatUnreadUI,
+      resetState: () => {
+        sideChatUnreadMap = {};
+        knownSideChatSnap = new Map();
+        sideChatBaselineReady = false;
+        lastSideQuestionsByParent = null;
+        persistSideChatUnread();
+        removeFloatingSideChatUnreadCard();
+        clearOverviewSideQuestionHighlights();
+      },
     },
     destroy,
   };

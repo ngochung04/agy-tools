@@ -116,6 +116,7 @@ type Daemon struct {
 	missingProjInited   bool
 	lastSidebarActivity SidebarActivity
 	sidePollAt          time.Time
+	sidePollDone        bool
 	lastQuotaGroups     []QuotaGroup
 	quotaPollAt         time.Time
 	quotaPolling        bool
@@ -150,11 +151,6 @@ func New(opts Options) *Daemon {
 	if sessFn == nil {
 		sessFn = func(_ cdp.Target) cdp.Session { return cdp.NewSession(5 * time.Second) }
 	}
-	script := opts.InjectionScript
-	if script == "" {
-		script = injected.BuildInjectionScript()
-	}
-
 	cfg := config.Load(cfgDir)
 	eng := companions.NewEngine(nil)
 	eng.SetUsagePath(filepath.Join(cfgDir, "companions-usage.json"))
@@ -168,12 +164,19 @@ func New(opts Options) *Daemon {
 		syncInterval:    syncInt,
 		discoverTargets: discFn,
 		createSession:   sessFn,
-		injectionScript: script,
+		injectionScript: opts.InjectionScript,
 		chatter:         eng,
 		cfg:             cfg,
 		targets:         map[string]*targetEntry{},
 		attaching:       map[string]struct{}{},
 	}
+}
+
+func (d *Daemon) getInjectionScript() string {
+	if d.injectionScript != "" {
+		return d.injectionScript
+	}
+	return injected.BuildInjectionScript()
 }
 
 func (d *Daemon) Start() {
@@ -244,6 +247,9 @@ func (d *Daemon) Stop() {
 		}(entry)
 	}
 	wg.Wait()
+	if d.chatter != nil {
+		d.chatter.FlushUsage()
+	}
 }
 
 func (d *Daemon) Status() Status {
@@ -359,10 +365,30 @@ func swarmMapsEqual(a, b map[string]SwarmSummary) bool {
 	return true
 }
 
+func sideQuestionsMapsEqual(a, b map[string][]SideQuestionSummary) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, al := range a {
+		bl, ok := b[k]
+		if !ok || len(al) != len(bl) {
+			return false
+		}
+		for i := range al {
+			if al[i] != bl[i] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func sidebarActivityEqual(a, b SidebarActivity) bool {
 	return strSlicesEqual(a.SideHasParentIDs, b.SideHasParentIDs) &&
 		strSlicesEqual(a.SideRunningParentIDs, b.SideRunningParentIDs) &&
-		swarmMapsEqual(a.SwarmByParent, b.SwarmByParent)
+		sideQuestionsMapsEqual(a.SideQuestionsByParent, b.SideQuestionsByParent) &&
+		swarmMapsEqual(a.SwarmByParent, b.SwarmByParent) &&
+		swarmMapsEqual(a.TeamworkByParent, b.TeamworkByParent)
 }
 
 func quotaGroupsEqual(a, b []QuotaGroup) bool {
@@ -407,8 +433,10 @@ func (d *Daemon) pollRunningSideChats() {
 		d.mu.Unlock()
 		return
 	}
-	// Adaptive LS poll interval: 2s when a side chat or swarm is open/running; 15s when idle
-	hasActiveOrOpen := len(d.lastSidebarActivity.SideRunningParentIDs) > 0 || hasRunningSwarm(d.lastSidebarActivity.SwarmByParent)
+	// Adaptive LS poll interval: 2s when a side chat, swarm, or teamwork is open/running; 15s when idle
+	hasActiveOrOpen := len(d.lastSidebarActivity.SideRunningParentIDs) > 0 ||
+		hasRunningSwarm(d.lastSidebarActivity.SwarmByParent) ||
+		hasRunningSwarm(d.lastSidebarActivity.TeamworkByParent)
 	entries := make([]*targetEntry, 0, len(d.targets))
 	for _, e := range d.targets {
 		entries = append(entries, e)
@@ -434,7 +462,9 @@ func (d *Daemon) pollRunningSideChats() {
 
 	next := QuerySidebarActivity(d.lsAddr, d.lsCSRF, d.summariesDBPath)
 	d.mu.Lock()
-	changed := !sidebarActivityEqual(d.lastSidebarActivity, next)
+	firstPoll := !d.sidePollDone
+	d.sidePollDone = true
+	changed := firstPoll || !sidebarActivityEqual(d.lastSidebarActivity, next)
 	if changed {
 		d.lastSidebarActivity = next
 	}
@@ -621,7 +651,10 @@ func (d *Daemon) attachTarget(target cdp.Target) {
 			entry.lastSentJSON = ""
 			entry.mu.Unlock()
 			_, _ = session.Send("Runtime.addBinding", map[string]any{"name": "__agyNotify"}, 0)
-			if _, err := session.Evaluate(d.injectionScript, false); err == nil {
+			if _, err := session.Evaluate(d.getInjectionScript(), false); err == nil {
+				if d.injectionScript == "" {
+					debug.FreeOSMemory()
+				}
 				d.syncTarget(entry)
 			}
 		}()
@@ -642,9 +675,12 @@ func (d *Daemon) attachTarget(target cdp.Target) {
 		return
 	}
 
-	if _, err := session.Evaluate(d.injectionScript, false); err != nil {
+	if _, err := session.Evaluate(d.getInjectionScript(), false); err != nil {
 		d.detachTarget(target.ID)
 		return
+	}
+	if d.injectionScript == "" {
+		debug.FreeOSMemory()
 	}
 	if !d.isRunning() {
 		_, _ = session.Evaluate("window.__agyComposer?.destroy()", false)
@@ -778,8 +814,11 @@ func (d *Daemon) syncTargetInner(entry *targetEntry) {
 		return
 	}
 	if len(raw) == 0 || string(raw) == "null" {
-		if _, err := entry.session.Evaluate(d.injectionScript, false); err != nil {
+		if _, err := entry.session.Evaluate(d.getInjectionScript(), false); err != nil {
 			return
+		}
+		if d.injectionScript == "" {
+			debug.FreeOSMemory()
 		}
 		raw, err = entry.session.Evaluate("window.__agyComposer?.getHostState() ?? null", true)
 		if err != nil || len(raw) == 0 || string(raw) == "null" {
@@ -902,50 +941,78 @@ type slotPayload struct {
 }
 
 type uiCompanionConfig struct {
-	DayNightMode     string  `json:"dayNightMode"`
-	IdleMinutes      float64 `json:"idleMinutes"`
-	ChatEnabled      bool    `json:"chatEnabled"`
-	ChatIntervalSec  int     `json:"chatIntervalSec"`
-	Language         string  `json:"language"`
-	DecisionEnabled  bool    `json:"decisionEnabled"`
-	DecisionModel    string  `json:"decisionModel"`
-	HasDecisionKey   bool    `json:"hasDecisionKey"`
-	DecisionKeyCount int     `json:"decisionKeyCount"`
-	Provider         string  `json:"provider"`
-	BaseURL          string  `json:"baseUrl"`
-	Model            string  `json:"model"`
-	HasAPIKey        bool                    `json:"hasApiKey"`
-	APIKeyCount      int                     `json:"apiKeyCount"`
-	MaskedAPIKeys    []string                `json:"maskedApiKeys,omitempty"`
-	LLMConfigured    bool                    `json:"llmConfigured"`
-	Usage            companions.UsageSnapshot `json:"usage"`
+	DayNightMode       string                   `json:"dayNightMode"`
+	IdleMinutes        float64                  `json:"idleMinutes"`
+	ChatEnabled        bool                     `json:"chatEnabled"`
+	ChatIntervalSec    int                      `json:"chatIntervalSec"`
+	Language           string                   `json:"language"`
+	DecisionEnabled    bool                     `json:"decisionEnabled"`
+	DecisionModel      string                   `json:"decisionModel"`
+	HasDecisionKey     bool                     `json:"hasDecisionKey"`
+	DecisionKeyCount   int                      `json:"decisionKeyCount"`
+	Provider           string                   `json:"provider"`
+	BaseURL            string                   `json:"baseUrl"`
+	Model              string                   `json:"model"`
+	HasAPIKey          bool                     `json:"hasApiKey"`
+	APIKeyCount        int                      `json:"apiKeyCount"`
+	MaskedAPIKeys      []string                 `json:"maskedApiKeys,omitempty"`
+	LLMConfigured      bool                     `json:"llmConfigured"`
+	DailyMaxRequests   int                      `json:"dailyMaxRequests"`
+	DailyMaxVND        float64                  `json:"dailyMaxVnd"`
+	SoundEnabled       bool                     `json:"soundEnabled"`
+	WeatherMode        string                   `json:"weatherMode"`
+	Scale              string                   `json:"scale"`
+	CursorWatch        bool                     `json:"cursorWatch"`
+	Roster             map[string]bool          `json:"roster,omitempty"`
+	HealthBuddyEnabled bool                     `json:"healthBuddyEnabled"`
+	HealthIntervalMin  int                      `json:"healthIntervalMin"`
+	BudgetExceeded     bool                     `json:"budgetExceeded"`
+	Usage              companions.UsageSnapshot `json:"usage"`
 }
 
 func (d *Daemon) buildUICompanionConfig(c config.CompanionConfig) uiCompanionConfig {
 	apiKeys := companions.ResolveAPIKeys(c.LLM)
 	decKeys := companions.ResolveDecisionAPIKeys(c)
 	var usage companions.UsageSnapshot
+	budgetExceeded := false
 	if d.chatter != nil {
 		usage = d.chatter.UsageSnapshot(c)
+		budgetExceeded = d.chatter.IsBudgetExceeded(c)
+	}
+	rosterCopy := config.DefaultCompanionRoster()
+	for k, v := range c.Roster {
+		if _, ok := rosterCopy[k]; ok {
+			rosterCopy[k] = v
+		}
 	}
 	return uiCompanionConfig{
-		DayNightMode:     c.DayNightMode,
-		IdleMinutes:      c.IdleMinutes,
-		ChatEnabled:      c.ChatEnabled,
-		ChatIntervalSec:  c.ChatIntervalSec,
-		Language:         c.Language,
-		DecisionEnabled:  c.DecisionEnabled,
-		DecisionModel:    c.DecisionModel,
-		HasDecisionKey:   len(decKeys) > 0,
-		DecisionKeyCount: len(decKeys),
-		Provider:         c.LLM.Provider,
-		BaseURL:          c.LLM.BaseURL,
-		Model:            c.LLM.Model,
-		HasAPIKey:        len(apiKeys) > 0,
-		APIKeyCount:      len(apiKeys),
-		MaskedAPIKeys:    companions.MaskAPIKeys(apiKeys),
-		LLMConfigured:    companions.IsLLMConfigured(c.LLM),
-		Usage:            usage,
+		DayNightMode:       c.DayNightMode,
+		IdleMinutes:        c.IdleMinutes,
+		ChatEnabled:        c.ChatEnabled,
+		ChatIntervalSec:    c.ChatIntervalSec,
+		Language:           c.Language,
+		DecisionEnabled:    c.DecisionEnabled,
+		DecisionModel:      c.DecisionModel,
+		HasDecisionKey:     len(decKeys) > 0,
+		DecisionKeyCount:   len(decKeys),
+		Provider:           c.LLM.Provider,
+		BaseURL:            c.LLM.BaseURL,
+		Model:              c.LLM.Model,
+		HasAPIKey:          len(apiKeys) > 0,
+		APIKeyCount:        len(apiKeys),
+		MaskedAPIKeys:      companions.MaskAPIKeys(apiKeys),
+		LLMConfigured:      companions.IsLLMConfigured(c.LLM),
+		DailyMaxRequests:   c.DailyMaxRequests,
+		DailyMaxVND:        c.DailyMaxVND,
+		SoundEnabled:       c.SoundEnabled,
+		WeatherMode:        c.WeatherMode,
+		Scale:              c.Scale,
+		CursorWatch:        c.CursorWatch,
+		Roster:             rosterCopy,
+		HealthBuddyEnabled: c.HealthBuddyEnabled,
+		HealthIntervalMin:  c.HealthIntervalMin,
+		BudgetExceeded:     budgetExceeded,
+		Usage:              usage,
 	}
 }
 
@@ -957,15 +1024,17 @@ type uiConfigPayload struct {
 }
 
 type updatePayload struct {
-	Telemetry            transcript.Telemetry    `json:"telemetry"`
-	Slots                map[string]slotPayload  `json:"slots"`
-	HiddenProjectIDs     []string                `json:"hiddenProjectIds"`
-	SideHasParentIDs     []string                `json:"sideHasParentIds"`
-	SideRunningParentIDs []string                `json:"sideRunningParentIds"`
-	SwarmByParent        map[string]SwarmSummary `json:"swarmByParent"`
-	QuotaGroups          []QuotaGroup            `json:"quotaGroups,omitempty"`
-	Config               uiConfigPayload         `json:"config"`
-	IsGenerating         bool                    `json:"isGenerating"`
+	Telemetry             transcript.Telemetry             `json:"telemetry"`
+	Slots                 map[string]slotPayload           `json:"slots"`
+	HiddenProjectIDs      []string                         `json:"hiddenProjectIds"`
+	SideHasParentIDs      []string                         `json:"sideHasParentIds"`
+	SideRunningParentIDs  []string                         `json:"sideRunningParentIds"`
+	SideQuestionsByParent map[string][]SideQuestionSummary `json:"sideQuestionsByParent,omitempty"`
+	SwarmByParent         map[string]SwarmSummary          `json:"swarmByParent"`
+	TeamworkByParent      map[string]SwarmSummary          `json:"teamworkByParent,omitempty"`
+	QuotaGroups           []QuotaGroup                     `json:"quotaGroups,omitempty"`
+	Config                uiConfigPayload                  `json:"config"`
+	IsGenerating          bool                             `json:"isGenerating"`
 }
 
 func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGenerating bool) {
@@ -977,9 +1046,23 @@ func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGen
 	d.mu.Lock()
 	rpcSideHas := append([]string(nil), d.lastSidebarActivity.SideHasParentIDs...)
 	rpcSideParents := append([]string(nil), d.lastSidebarActivity.SideRunningParentIDs...)
+	var sideQuestionsCopy map[string][]SideQuestionSummary
+	if d.sidePollDone {
+		sideQuestionsCopy = make(map[string][]SideQuestionSummary, len(d.lastSidebarActivity.SideQuestionsByParent))
+		for k, v := range d.lastSidebarActivity.SideQuestionsByParent {
+			sideQuestionsCopy[k] = append([]SideQuestionSummary(nil), v...)
+		}
+	}
 	swarmCopy := make(map[string]SwarmSummary, len(d.lastSidebarActivity.SwarmByParent))
 	for k, v := range d.lastSidebarActivity.SwarmByParent {
 		swarmCopy[k] = v
+	}
+	var teamworkCopy map[string]SwarmSummary
+	if len(d.lastSidebarActivity.TeamworkByParent) > 0 {
+		teamworkCopy = make(map[string]SwarmSummary, len(d.lastSidebarActivity.TeamworkByParent))
+		for k, v := range d.lastSidebarActivity.TeamworkByParent {
+			teamworkCopy[k] = v
+		}
 	}
 	var quotasCopy []QuotaGroup
 	if cfg.Features.TitlebarQuota && len(d.lastQuotaGroups) > 0 {
@@ -1037,10 +1120,12 @@ func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGen
 		Telemetry:            snap,
 		Slots:                slots,
 		HiddenProjectIDs:     hidden,
-		SideHasParentIDs:     sideHas,
-		SideRunningParentIDs: sideRunning,
-		SwarmByParent:        swarmCopy,
-		QuotaGroups:          quotasCopy,
+		SideHasParentIDs:      sideHas,
+		SideRunningParentIDs:  sideRunning,
+		SideQuestionsByParent: sideQuestionsCopy,
+		SwarmByParent:         swarmCopy,
+		TeamworkByParent:      teamworkCopy,
+		QuotaGroups:           quotasCopy,
 		Config: uiConfigPayload{
 			Features:       cfg.Features,
 			GlowMode:       cfg.GlowMode,
@@ -1066,17 +1151,26 @@ func (d *Daemon) pushUpdate(entry *targetEntry, snap transcript.Telemetry, isGen
 }
 
 type companionSavePatch struct {
-	PixelCompanions *bool    `json:"pixelCompanions,omitempty"`
-	DayNightMode    *string  `json:"dayNightMode,omitempty"`
-	IdleMinutes     *float64 `json:"idleMinutes,omitempty"`
-	ChatEnabled     *bool    `json:"chatEnabled,omitempty"`
-	ChatIntervalSec  *int    `json:"chatIntervalSec,omitempty"`
-	Language         *string `json:"language,omitempty"`
-	DecisionEnabled  *bool   `json:"decisionEnabled,omitempty"`
-	DecisionModel    *string `json:"decisionModel,omitempty"`
-	DecisionAPIKey   *string `json:"decisionApiKey,omitempty"`
-	ClearDecisionKey bool    `json:"clearDecisionKey,omitempty"`
-	LLM              *struct {
+	PixelCompanions    *bool           `json:"pixelCompanions,omitempty"`
+	DayNightMode       *string         `json:"dayNightMode,omitempty"`
+	IdleMinutes        *float64        `json:"idleMinutes,omitempty"`
+	ChatEnabled        *bool           `json:"chatEnabled,omitempty"`
+	ChatIntervalSec    *int            `json:"chatIntervalSec,omitempty"`
+	Language           *string         `json:"language,omitempty"`
+	DecisionEnabled    *bool           `json:"decisionEnabled,omitempty"`
+	DecisionModel      *string         `json:"decisionModel,omitempty"`
+	DecisionAPIKey     *string         `json:"decisionApiKey,omitempty"`
+	ClearDecisionKey   bool            `json:"clearDecisionKey,omitempty"`
+	DailyMaxRequests   *int            `json:"dailyMaxRequests,omitempty"`
+	DailyMaxVND        *float64        `json:"dailyMaxVnd,omitempty"`
+	SoundEnabled       *bool           `json:"soundEnabled,omitempty"`
+	WeatherMode        *string         `json:"weatherMode,omitempty"`
+	Scale              *string         `json:"scale,omitempty"`
+	CursorWatch        *bool           `json:"cursorWatch,omitempty"`
+	Roster             map[string]bool `json:"roster,omitempty"`
+	HealthBuddyEnabled *bool           `json:"healthBuddyEnabled,omitempty"`
+	HealthIntervalMin  *int            `json:"healthIntervalMin,omitempty"`
+	LLM                *struct {
 		Provider         *string `json:"provider,omitempty"`
 		BaseURL          *string `json:"baseUrl,omitempty"`
 		Model            *string `json:"model,omitempty"`
@@ -1091,17 +1185,17 @@ func (d *Daemon) handleCompanionChat(entry *targetEntry, raw string) {
 	if !entry.session.IsOpen() || d.chatter == nil {
 		return
 	}
-	cfg := d.getConfig()
-	if !cfg.Features.PixelCompanions || !cfg.Companions.ChatEnabled {
-		return
-	}
 	var req companions.ChatRequest
 	if err := json.Unmarshal([]byte(raw), &req); err != nil {
 		return
 	}
+	cfg := d.getConfig()
+	if !cfg.Features.PixelCompanions || (!cfg.Companions.ChatEnabled && !req.Force) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res := d.chatter.Generate(ctx, cfg.Companions, req, false)
+	res := d.chatter.Generate(ctx, cfg.Companions, req, req.Force)
 	d.pushCompanionUsage(entry, cfg.Companions)
 	if len(res.Lines) == 0 || !entry.session.IsOpen() {
 		return
@@ -1119,7 +1213,7 @@ func applyCompanionPatch(cfg config.Config, patch companionSavePatch) config.Con
 	}
 	if patch.DayNightMode != nil {
 		v := strings.ToLower(strings.TrimSpace(*patch.DayNightMode))
-		if v == "auto" || v == "day" || v == "night" {
+		if v == "auto" || v == "dawn" || v == "day" || v == "dusk" || v == "night" {
 			cfg.Companions.DayNightMode = v
 		}
 	}
@@ -1187,6 +1281,62 @@ func applyCompanionPatch(cfg config.Config, patch companionSavePatch) config.Con
 				}
 			}
 		}
+	}
+	if patch.DailyMaxRequests != nil {
+		n := *patch.DailyMaxRequests
+		if n < 0 {
+			n = 0
+		} else if n > 100000 {
+			n = 100000
+		}
+		cfg.Companions.DailyMaxRequests = n
+	}
+	if patch.DailyMaxVND != nil {
+		f := *patch.DailyMaxVND
+		if f < 0 {
+			f = 0
+		} else if f > 100000000 {
+			f = 100000000
+		}
+		cfg.Companions.DailyMaxVND = f
+	}
+	if patch.SoundEnabled != nil {
+		cfg.Companions.SoundEnabled = *patch.SoundEnabled
+	}
+	if patch.WeatherMode != nil {
+		v := strings.ToLower(strings.TrimSpace(*patch.WeatherMode))
+		if v == "auto" || v == "clear" || v == "rain" || v == "snow" || v == "stars" {
+			cfg.Companions.WeatherMode = v
+		}
+	}
+	if patch.Scale != nil {
+		v := strings.ToLower(strings.TrimSpace(*patch.Scale))
+		if v == "normal" || v == "compact" {
+			cfg.Companions.Scale = v
+		}
+	}
+	if patch.CursorWatch != nil {
+		cfg.Companions.CursorWatch = *patch.CursorWatch
+	}
+	if len(patch.Roster) > 0 {
+		roster := config.DefaultCompanionRoster()
+		for k, v := range cfg.Companions.Roster {
+			if _, ok := roster[k]; ok {
+				roster[k] = v
+			}
+		}
+		for k, v := range patch.Roster {
+			if _, ok := roster[k]; ok {
+				roster[k] = v
+			}
+		}
+		cfg.Companions.Roster = roster
+	}
+	if patch.HealthBuddyEnabled != nil {
+		cfg.Companions.HealthBuddyEnabled = *patch.HealthBuddyEnabled
+	}
+	if patch.HealthIntervalMin != nil && *patch.HealthIntervalMin >= 5 && *patch.HealthIntervalMin <= 180 {
+		cfg.Companions.HealthIntervalMin = *patch.HealthIntervalMin
 	}
 	return cfg
 }

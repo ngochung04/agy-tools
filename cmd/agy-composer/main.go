@@ -193,8 +193,8 @@ func main() {
 	case "run":
 		// Keep threads and resident memory tightly bounded
 		runtime.GOMAXPROCS(2)
-		debug.SetGCPercent(30)
-		debug.SetMemoryLimit(16 << 20)
+		debug.SetGCPercent(25)
+		debug.SetMemoryLimit(12 << 20)
 
 		d := daemon.New(daemon.Options{ConfigDir: paths.ConfigDir})
 		sigCh := make(chan os.Signal, 2)

@@ -68,9 +68,30 @@ func isValidDecisionAction(a string) bool {
 }
 
 func (e *Engine) Decide(ctx context.Context, cfg config.CompanionConfig, req DecisionRequest, bypassCooldown bool) DecisionPlan {
+	return e.decide(ctx, cfg, req, bypassCooldown, false)
+}
+
+func (e *Engine) TestDecision(ctx context.Context, cfg config.CompanionConfig) DecisionPlan {
+	req := DecisionRequest{
+		TimeOfDay:      "night",
+		Hour:           21,
+		IsGenerating:   true,
+		ContextPct:     42,
+		SpeedTokPerSec: 84,
+		StackHeight:    2,
+		RecentEvent:    "generating",
+		IdleSec:        0,
+	}
+	return e.decide(ctx, cfg, req, true, true)
+}
+
+func (e *Engine) decide(ctx context.Context, cfg config.CompanionConfig, req DecisionRequest, bypassCooldown, bypassBudget bool) DecisionPlan {
 	allKeys := ResolveDecisionAPIKeys(cfg)
 	if len(allKeys) == 0 {
 		return DecisionPlan{Source: "skipped", Err: "missing Gemini API key"}
+	}
+	if !bypassBudget && e.usage != nil && e.usage.isBudgetExceeded(cfg) {
+		return DecisionPlan{Source: "budget_exceeded", Err: "daily budget cap reached"}
 	}
 
 	cooldown := minDecisionInterval
@@ -99,20 +120,6 @@ func (e *Engine) Decide(ctx context.Context, cfg config.CompanionConfig, req Dec
 
 	keys := e.keys.orderedCandidates("decisions", allKeys, now)
 	return e.callDecisionsAPI(ctx, cfg, req, keys)
-}
-
-func (e *Engine) TestDecision(ctx context.Context, cfg config.CompanionConfig) DecisionPlan {
-	req := DecisionRequest{
-		TimeOfDay:      "night",
-		Hour:           21,
-		IsGenerating:   true,
-		ContextPct:     42,
-		SpeedTokPerSec: 84,
-		StackHeight:    2,
-		RecentEvent:    "generating",
-		IdleSec:        0,
-	}
-	return e.Decide(ctx, cfg, req, true)
 }
 
 func buildDecisionPayload(req DecisionRequest, model string) map[string]any {

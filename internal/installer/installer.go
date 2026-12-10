@@ -247,7 +247,7 @@ const (
 	pluginManifestJSON = `{
   "name": "agy-composer",
   "displayName": "Agy Composer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Ultra-light Go sidecar (~8 MB RAM) for Antigravity Desktop: color-coded context ring, compaction count, token speed, aurora glow, side chat support, and sidebar enhancements.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

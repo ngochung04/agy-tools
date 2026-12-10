@@ -220,6 +220,26 @@ var offlineBankVI = map[string][]scriptTemplate{
 			{Pet: "shiba", Text: "Không sao hết, fix một phát là xanh lại ngay!"},
 		},
 	},
+	"error_recovered": {
+		{
+			{Pet: "shiba", Text: "Sửa xong lỗi rồi! Xanh mượt luôn đỉnh quá!"},
+			{Pet: "cat", Text: "Đúng đẳng cấp, áo choàng cầu vồng vỗ tay!"},
+		},
+		{
+			{Pet: "bunny", Text: "Yay hết lỗi đỏ rồi, nhẹ cả người~"},
+			{Pet: "owl", Text: "Bug đã biến mất khỏi radar."},
+		},
+	},
+	"health_break": {
+		{
+			{Pet: "bunny", Text: "Code hăng quá rồi, uống ngụm nước với tụi mình nha!"},
+			{Pet: "shiba", Text: "Đứng dậy vươn vai 30 giây cho khỏe nào!"},
+		},
+		{
+			{Pet: "frog", Text: "Nghỉ mắt chút nhìn lá sen xanh cho dịu nè."},
+			{Pet: "owl", Text: "Nhắc nhở sức khỏe: giãn cơ cổ vai gáy thôi."},
+		},
+	},
 	"boost": {
 		{
 			{Pet: "shiba", Text: "Bật chế độ /boost rồi! Hào quang tối đa!"},
@@ -448,6 +468,26 @@ var offlineBankEN = map[string][]scriptTemplate{
 		{
 			{Pet: "bunny", Text: "Uh-oh, hit a snag—you've got this!"},
 			{Pet: "shiba", Text: "Shake it off, next run goes green!"},
+		},
+	},
+	"error_recovered": {
+		{
+			{Pet: "shiba", Text: "Error squashed! Back to green—let's go!"},
+			{Pet: "cat", Text: "Clean recovery. My rainbow cape salutes you."},
+		},
+		{
+			{Pet: "bunny", Text: "Yay, no more red errors!"},
+			{Pet: "owl", Text: "Bug cleared from my telescope view."},
+		},
+	},
+	"health_break": {
+		{
+			{Pet: "bunny", Text: "Hydration check! Grab a sip of water with us~"},
+			{Pet: "shiba", Text: "Stand up and stretch those shoulders for 30s!"},
+		},
+		{
+			{Pet: "frog", Text: "Rest your eyes on the calm pond for a moment."},
+			{Pet: "owl", Text: "Pomodoro chime: posture & water break time."},
 		},
 	},
 	"boost": {
